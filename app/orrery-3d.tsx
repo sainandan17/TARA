@@ -717,7 +717,7 @@ export default function Orrery3D({
         spin: import("three").Object3D;
         clouds?: import("three").Object3D;
         radius: number;
-        marker: import("three").Sprite;
+        halo: import("three").Sprite;
         eccentricity: number;
         tiltSin: number;
         tiltCos: number;
@@ -726,30 +726,21 @@ export default function Orrery3D({
       const built: BuiltPlanet[] = [];
       const hitTargets: import("three").Object3D[] = [];
 
-      /* ring marker for the selected body */
-      const markerTexture = (() => {
-        const canvas = document.createElement("canvas");
-        canvas.width = 128;
-        canvas.height = 128;
-        const context = canvas.getContext("2d");
-        if (context) {
-          context.strokeStyle = "rgba(214, 230, 255, 0.95)";
-          context.lineWidth = 2.5;
-          context.beginPath();
-          context.arc(64, 64, 47, 0, Math.PI * 2);
-          context.stroke();
-          const gradient = context.createRadialGradient(64, 64, 38, 64, 64, 64);
-          gradient.addColorStop(0, "rgba(100, 150, 255, 0)");
-          gradient.addColorStop(0.7, "rgba(120, 170, 255, 0.16)");
-          gradient.addColorStop(1, "rgba(120, 170, 255, 0)");
-          context.fillStyle = gradient;
-          context.fillRect(0, 0, 128, 128);
-        }
-        const texture = new THREE.CanvasTexture(canvas);
-        texture.colorSpace = THREE.SRGBColorSpace;
-        return texture;
-      })();
-      disposables.push(markerTexture);
+      /* A selected or hovered world brightens its soft halo and gently
+         grows it, instead of drawing a hard ring around the planet. */
+      const applyHighlights = (
+        selectedSlug: string,
+        hoverSlug: string | null,
+      ) => {
+        built.forEach((item) => {
+          const active =
+            item.planet.slug === selectedSlug ||
+            item.planet.slug === hoverSlug;
+          const material = item.halo.material as import("three").SpriteMaterial;
+          material.opacity = active ? 0.62 : 0.28;
+          item.halo.scale.setScalar(item.radius * (active ? 4.9 : 3.4));
+        });
+      };
 
       planets.forEach((planet) => {
         const radius = BODY_RADIUS[planet.slug] ?? 2;
@@ -916,22 +907,6 @@ export default function Orrery3D({
         hitTargets.push(hit);
         disposables.push(hitMaterial);
 
-        const marker = new THREE.Sprite(
-          new THREE.SpriteMaterial({
-            map: markerTexture,
-            transparent: true,
-            opacity: 0.9,
-            depthWrite: false,
-            depthTest: false,
-            blending: THREE.AdditiveBlending,
-          }),
-        );
-        marker.scale.setScalar(radius * 4.2);
-        marker.visible = false;
-        marker.renderOrder = 3;
-        pivot.add(marker);
-        disposables.push(marker.material);
-
         scene.add(pivot);
 
         built.push({
@@ -940,7 +915,7 @@ export default function Orrery3D({
           spin: mesh,
           clouds,
           radius,
-          marker,
+          halo,
           eccentricity,
           tiltSin: orbitPlane.sin,
           tiltCos: orbitPlane.cos,
@@ -961,33 +936,15 @@ export default function Orrery3D({
       hitTargets.push(sunHit);
       disposables.push(sunHitMaterial);
 
-      const sunMarker = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: markerTexture,
-          transparent: true,
-          opacity: 0.9,
-          depthWrite: false,
-          depthTest: false,
-          blending: THREE.AdditiveBlending,
-        }),
-      );
-      sunMarker.scale.setScalar(SUN_RADIUS * 4.2);
-      sunMarker.visible = false;
-      sunMarker.renderOrder = 3;
-      sunMarker.position.set(0, 0, 0);
-      scene.add(sunMarker);
-      disposables.push(sunMarker.material);
-
       /* ---------------- selection ---------------- */
+      let hoveredSlug: string | null = null;
+
       applySelectionRef.current = (slug: string) => {
         orbitLines.forEach((material, key) => {
           material.opacity = key === slug ? 0.62 : 0.26;
           material.color.setHex(key === slug ? 0xcfe0ff : 0x8fb2f0);
         });
-        sunMarker.visible = slug === "sun";
-        built.forEach((item) => {
-          item.marker.visible = item.planet.slug === slug;
-        });
+        applyHighlights(slug, hoveredSlug);
       };
       applySelectionRef.current(selectedRef.current);
 
@@ -1095,14 +1052,10 @@ export default function Orrery3D({
       const setHovered = (slug: string | null) => {
         if (hovered === slug) return;
         hovered = slug;
+        hoveredSlug = slug;
         hoverRef.current = Boolean(slug);
         canvas.style.cursor = slug ? "pointer" : "grab";
-        sunMarker.visible = selectedRef.current === "sun" || slug === "sun";
-        built.forEach((item) => {
-          item.marker.visible =
-            item.planet.slug === selectedRef.current ||
-            item.planet.slug === slug;
-        });
+        applyHighlights(selectedRef.current, slug);
       };
 
       const onPointerDown = (event: PointerEvent) => {
@@ -1251,10 +1204,11 @@ export default function Orrery3D({
           if (item.clouds) {
             item.clouds.rotation.y += dt * (Math.PI * 2) / Math.max(item.planet.spin * 1.4, 1);
           }
-          if (item.marker.visible) {
-            const pulse = 1 + Math.sin(now * 0.003) * 0.06;
-            item.marker.scale.setScalar(item.radius * 4.2 * pulse);
-          }
+          const active =
+            item.planet.slug === selectedRef.current ||
+            item.planet.slug === hoveredSlug;
+          const haloPulse = active ? 1 + Math.sin(now * 0.0025) * 0.05 : 1;
+          item.halo.scale.setScalar(item.radius * (active ? 4.9 : 3.4) * haloPulse);
         });
 
         sun.rotation.y += dt * 0.012;
@@ -1273,11 +1227,6 @@ export default function Orrery3D({
           arcPositions[i * 3 + 2] = Math.sin(angle) * rr * earthTilt.cos;
         }
         arcGeometry.attributes.position.needsUpdate = true;
-
-        if (sunMarker.visible) {
-          const pulse = 1 + Math.sin(now * 0.003) * 0.06;
-          sunMarker.scale.setScalar(SUN_RADIUS * 4.2 * pulse);
-        }
 
         /* clock */
         if (clockRef.current) {

@@ -2319,8 +2319,8 @@ a:focus-visible {
   display: block;
   width: 100%;
   height: 100%;
-  filter: blur(0.6px) saturate(1.12)
-    drop-shadow(0 0 14px rgba(255, 142, 52, 0.32));
+  filter: saturate(1.1) contrast(1.03)
+    drop-shadow(0 0 20px rgba(255, 146, 58, 0.4));
   opacity: 0;
   transition: opacity 1100ms ease;
   pointer-events: none;
@@ -2328,6 +2328,30 @@ a:focus-visible {
 
 .bh-canvas.is-ready {
   opacity: 1;
+}
+
+.bh-rendering {
+  position: absolute;
+  z-index: 4;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #6f86a6;
+  font-size: 8px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+
+.bh-rendering-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #ffb46a;
+  box-shadow: 0 0 12px rgba(255, 150, 70, 0.85);
+  animation: star-twinkle 1.8s ease-in-out infinite;
 }
 
 .bh-label {
