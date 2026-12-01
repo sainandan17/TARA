@@ -1669,9 +1669,9 @@ function BlackHolePreview() {
         </div>
 
         <p className="bh-note">
-          Ray-traced Schwarzschild geometry: a thin disk from the innermost
-          stable orbit (3 Rs) outward, with gravitational lensing, Doppler
-          beaming and redshift computed per pixel. An illustration, not a
+          An animated illustration of a black hole: a thin accretion disk of
+          hot gas spiralling toward the event horizon, its far side lifted over
+          the shadow by the hole&apos;s own gravity. An illustration, not a
           photograph.
         </p>
       </div>

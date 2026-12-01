@@ -219,7 +219,9 @@ export default function Orrery3D({
         return;
       }
 
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      /* 1.5x is still crisp with MSAA but keeps the fullscreen canvas
+         comfortably inside a 16 ms frame on integrated GPUs. */
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.16;
@@ -522,36 +524,58 @@ export default function Orrery3D({
       });
 
       /* ---------------- ecliptic plane ----------------
-         A faint luminous disc beneath the orbits. At the shallow camera
-         angle it reads as a stage, giving the system a floor and a clear
-         sense of depth instead of floating in flat black. */
-      const eclipticMaterial = new THREE.ShaderMaterial({
-        vertexShader: `
-          varying vec2 vUv;
-          void main() {
-            vUv = uv;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          }
-        `,
-        fragmentShader: `
-          varying vec2 vUv;
-          void main() {
-            vec2 p = vUv * 2.0 - 1.0;
-            float r = length(p);
-            if (r > 1.0) discard;
+         A faint luminous disc beneath the orbits. This was a per-pixel
+         shader with trigonometric rings; painting it once into a texture
+         removes that cost from every frame while keeping the same look,
+         which is the single biggest win for a steady frame rate. */
+      const eclipticTexture = (() => {
+        const size = 1024;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const g = canvas.getContext("2d");
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        if (!g) return texture;
 
-            float falloff = smoothstep(1.0, 0.12, r);
-            float core = smoothstep(0.6, 0.0, r);
-            float ringA = smoothstep(0.982, 1.0, sin(r * 92.0) * 0.5 + 0.5) * 0.16;
-            float ringB = smoothstep(0.988, 1.0, sin(r * 37.0 + 1.3) * 0.5 + 0.5) * 0.1;
-            float spokes = smoothstep(0.94, 1.0, sin(atan(p.y, p.x) * 24.0) * 0.5 + 0.5)
-              * 0.05 * smoothstep(0.18, 0.9, r);
+        const c = size / 2;
+        const gradient = g.createRadialGradient(c, c, 0, c, c, c);
+        gradient.addColorStop(0, "rgba(26, 54, 104, 0.22)");
+        gradient.addColorStop(0.45, "rgba(16, 38, 78, 0.11)");
+        gradient.addColorStop(0.8, "rgba(8, 20, 44, 0.045)");
+        gradient.addColorStop(1, "rgba(0, 0, 0, 0)");
+        g.fillStyle = gradient;
+        g.fillRect(0, 0, size, size);
 
-            float alpha = falloff * 0.16 + core * 0.06 + ringA + ringB + spokes;
-            vec3 col = mix(vec3(0.035, 0.075, 0.15), vec3(0.24, 0.46, 0.78), falloff);
-            gl_FragColor = vec4(col, alpha);
-          }
-        `,
+        const rings: Array<[number, number]> = [
+          [0.42, 0.09],
+          [0.63, 0.07],
+          [0.86, 0.1],
+        ];
+        for (const [radius, alpha] of rings) {
+          g.beginPath();
+          g.arc(c, c, radius * c, 0, Math.PI * 2);
+          g.lineWidth = size * 0.0016;
+          g.strokeStyle = `rgba(96, 148, 232, ${alpha})`;
+          g.stroke();
+        }
+
+        g.lineWidth = size * 0.001;
+        g.strokeStyle = "rgba(86, 138, 220, 0.045)";
+        for (let i = 0; i < 24; i += 1) {
+          const angle = (i / 24) * Math.PI * 2;
+          g.beginPath();
+          g.moveTo(c + Math.cos(angle) * c * 0.2, c + Math.sin(angle) * c * 0.2);
+          g.lineTo(c + Math.cos(angle) * c * 0.95, c + Math.sin(angle) * c * 0.95);
+          g.stroke();
+        }
+
+        texture.needsUpdate = true;
+        return texture;
+      })();
+
+      const eclipticMaterial = new THREE.MeshBasicMaterial({
+        map: eclipticTexture,
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
@@ -565,7 +589,7 @@ export default function Orrery3D({
       ecliptic.position.y = -0.4;
       ecliptic.renderOrder = -2;
       scene.add(ecliptic);
-      disposables.push(ecliptic.geometry, eclipticMaterial);
+      disposables.push(ecliptic.geometry, eclipticMaterial, eclipticTexture);
 
       /* ---------------- asteroid belt ----------------
          A dusting of rock between Mars and Jupiter, scattered above and
@@ -1167,9 +1191,12 @@ export default function Orrery3D({
            while a drag keeps the angle the visitor chose */
         const idle = reduced ? 0 : Math.sin(now * 0.00009) * 0.022;
         const targetAzimuth = userAzimuth + idle;
-        azimuth += (targetAzimuth - azimuth) * 0.06;
+        /* Exponential smoothing tied to elapsed time, so the easing feels
+           identical at 30, 60 or 144 Hz instead of running faster on high
+           refresh displays. */
+        azimuth += (targetAzimuth - azimuth) * (1 - Math.exp(-6 * dt));
         if (Math.abs(targetZoom - zoom) > 0.0005) {
-          zoom += (targetZoom - zoom) * 0.12;
+          zoom += (targetZoom - zoom) * (1 - Math.exp(-9 * dt));
         } else {
           zoom = targetZoom;
         }
