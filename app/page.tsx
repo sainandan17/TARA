@@ -9,6 +9,12 @@ import {
   type RefObject,
 } from "react";
 import Orrery3D from "./orrery-3d";
+import BlackHoleCanvas from "./blackhole";
+import {
+  isFullscreenFor,
+  listenForFullscreenChange,
+  toggleFullscreen,
+} from "./fullscreen";
 
 /* ------------------------------------------------------------------ */
 /*  Data                                                               */
@@ -40,10 +46,39 @@ type Planet = {
   dot: number;
   orbit: number;
   startAngle: number;
+  density: string;
+  escapeVelocity: string;
+  orbitalSpeed: string;
+  rings: string;
+  discovery: string;
+  eccentricity: number;
+  inclination: number;
   ring?: "saturn" | "uranus";
 };
 
 const EARTH_YEAR_DAYS = 365.256;
+
+/* One astronomical unit is 499.004 784 light-seconds. */
+const AU_LIGHT_SECONDS = 499.004784;
+
+function lightTimeLabel(au: number) {
+  const seconds = au * AU_LIGHT_SECONDS;
+  if (seconds < 90) return `${seconds.toFixed(1)} s`;
+
+  const minutes = seconds / 60;
+  if (minutes < 60) {
+    const m = Math.floor(minutes);
+    const s = Math.round((minutes - m) * 60);
+    if (s === 60) return `${m + 1} min`;
+    return s === 0 ? `${m} min` : `${m} min ${s} s`;
+  }
+
+  const hours = minutes / 60;
+  const h = Math.floor(hours);
+  const m = Math.round((hours - h) * 60);
+  if (m === 60) return `${h + 1} h`;
+  return m === 0 ? `${h} h` : `${h} h ${m} min`;
+}
 
 /* Orbit radii use a square-root compression of the real semi-major axes so
    the outer planets remain visible. Orbital periods — and therefore the
@@ -81,6 +116,13 @@ const PLANETS: Planet[] = [
     dot: 1.35,
     orbit: 9,
     startAngle: 252.25,
+    density: "5.43 g/cm³",
+    escapeVelocity: "4.25 km/s",
+    orbitalSpeed: "47.36 km/s",
+    rings: "None",
+    discovery: "Known since antiquity",
+    eccentricity: 0.2056,
+    inclination: 7.0,
   },
   {
     name: "Venus",
@@ -113,6 +155,13 @@ const PLANETS: Planet[] = [
     dot: 1.8,
     orbit: 10.78,
     startAngle: 181.98,
+    density: "5.24 g/cm³",
+    escapeVelocity: "10.36 km/s",
+    orbitalSpeed: "35.02 km/s",
+    rings: "None",
+    discovery: "Known since antiquity",
+    eccentricity: 0.0068,
+    inclination: 3.39,
   },
   {
     name: "Earth",
@@ -144,6 +193,13 @@ const PLANETS: Planet[] = [
     dot: 1.95,
     orbit: 11.96,
     startAngle: 100.46,
+    density: "5.51 g/cm³",
+    escapeVelocity: "11.19 km/s",
+    orbitalSpeed: "29.78 km/s",
+    rings: "None",
+    discovery: "Home",
+    eccentricity: 0.0167,
+    inclination: 0.0,
   },
   {
     name: "Mars",
@@ -176,6 +232,13 @@ const PLANETS: Planet[] = [
     dot: 1.55,
     orbit: 13.79,
     startAngle: 355.45,
+    density: "3.93 g/cm³",
+    escapeVelocity: "5.03 km/s",
+    orbitalSpeed: "24.07 km/s",
+    rings: "None",
+    discovery: "Known since antiquity",
+    eccentricity: 0.0934,
+    inclination: 1.85,
   },
   {
     name: "Jupiter",
@@ -207,6 +270,13 @@ const PLANETS: Planet[] = [
     dot: 3.3,
     orbit: 21.97,
     startAngle: 34.4,
+    density: "1.33 g/cm³",
+    escapeVelocity: "59.5 km/s",
+    orbitalSpeed: "13.06 km/s",
+    rings: "4 main rings",
+    discovery: "Known since antiquity",
+    eccentricity: 0.0489,
+    inclination: 1.3,
   },
   {
     name: "Saturn",
@@ -239,6 +309,13 @@ const PLANETS: Planet[] = [
     dot: 2.9,
     orbit: 28.28,
     startAngle: 49.94,
+    density: "0.69 g/cm³",
+    escapeVelocity: "35.5 km/s",
+    orbitalSpeed: "9.68 km/s",
+    rings: "7 main ring groups",
+    discovery: "Known since antiquity",
+    eccentricity: 0.0565,
+    inclination: 2.49,
     ring: "saturn",
   },
   {
@@ -272,6 +349,13 @@ const PLANETS: Planet[] = [
     dot: 2.3,
     orbit: 38.39,
     startAngle: 313.23,
+    density: "1.27 g/cm³",
+    escapeVelocity: "21.3 km/s",
+    orbitalSpeed: "6.80 km/s",
+    rings: "13 known rings",
+    discovery: "William Herschel, 1781",
+    eccentricity: 0.0457,
+    inclination: 0.77,
     ring: "uranus",
   },
   {
@@ -304,6 +388,13 @@ const PLANETS: Planet[] = [
     dot: 2.2,
     orbit: 47,
     startAngle: 304.88,
+    density: "1.64 g/cm³",
+    escapeVelocity: "23.5 km/s",
+    orbitalSpeed: "5.43 km/s",
+    rings: "5 named rings",
+    discovery: "Le Verrier & Galle, 1846",
+    eccentricity: 0.0113,
+    inclination: 1.77,
   },
 ];
 
@@ -315,7 +406,7 @@ const SUN: Planet = {
   description:
     "The Sun is a middle-aged yellow dwarf, about 4.6 billion years old and holding 99.86% of the Solar System's mass. In its core, roughly 600 million tonnes of hydrogen fuse into helium every second — the reaction that lights eight worlds and makes life on Earth possible.",
   highlight:
-    "Light leaves the Sun's surface and reaches Earth in 8 minutes 20 seconds.",
+    "Light leaves the Sun's surface and reaches Earth in 8 minutes 19 seconds.",
   funFact:
     "A photon born in the Sun's core can take 100,000 years to escape to the surface — then only 8 minutes to reach Earth.",
   distanceAu: 0,
@@ -337,6 +428,13 @@ const SUN: Planet = {
   dot: 4,
   orbit: 0,
   startAngle: 0,
+  density: "1.41 g/cm³",
+  escapeVelocity: "617.7 km/s",
+  orbitalSpeed: "~220 km/s (galactic)",
+  rings: "—",
+  discovery: "The star we orbit",
+  eccentricity: 0,
+  inclination: 0,
 };
 
 const BODIES: Planet[] = [SUN, ...PLANETS];
@@ -509,6 +607,206 @@ const WONDERS = [
   },
 ];
 
+const SOLAR_STATS = [
+  {
+    value: "4.6",
+    unit: "billion years",
+    label: "Age of the system",
+    note: "The Sun and planets formed from the same collapsing cloud.",
+  },
+  {
+    value: "8",
+    unit: "planets",
+    label: "Worlds in orbit",
+    note: "Four rocky worlds inside, four giants beyond the belt.",
+  },
+  {
+    value: "5",
+    unit: "dwarf planets",
+    label: "IAU-recognised",
+    note: "Ceres, Pluto, Haumea, Makemake and Eris.",
+  },
+  {
+    value: "400+",
+    unit: "moons",
+    label: "Confirmed satellites",
+    note: "Saturn and Jupiter account for most of them.",
+  },
+  {
+    value: "1.3M+",
+    unit: "asteroids",
+    label: "Catalogued so far",
+    note: "Most orbit in the main belt between Mars and Jupiter.",
+  },
+  {
+    value: "~100,000",
+    unit: "Kuiper objects",
+    label: "Estimated over 100 km",
+    note: "A cold reservoir of ice and rock beyond Neptune.",
+  },
+];
+
+const FORMATION = [
+  {
+    time: "4.6 billion years ago",
+    title: "A cold cloud begins to fall",
+    body: "A dense pocket inside a giant molecular cloud starts to collapse under its own gravity. The cloud is mostly hydrogen, with helium and a dusting of heavier elements made by earlier stars.",
+  },
+  {
+    time: "4.57 billion years ago",
+    title: "The protoplanetary disk",
+    body: "Conservation of angular momentum flattens the collapsing cloud into a spinning disk. Dust grains stick together, then clump into pebbles and larger bodies while the young Sun grows at the centre.",
+  },
+  {
+    time: "4.56 billion years ago",
+    title: "From dust to planetesimals",
+    body: "Kilometre-scale planetesimals collide and merge. Close to the Sun only rock and metal survive; beyond the frost line, water ice and other volatiles add far more material to each growing core.",
+  },
+  {
+    time: "4.55 billion years ago",
+    title: "The Sun ignites",
+    body: "Hydrogen fusion begins in the core. A strong stellar wind clears the remaining gas from the inner disk, leaving the rocky planets with comparatively thin atmospheres.",
+  },
+  {
+    time: "4.50 billion years ago",
+    title: "The Moon is born",
+    body: "A Mars-sized body, often called Theia, strikes the young Earth. Debris thrown into orbit gathers into the Moon — which is why lunar rocks are so similar to Earth's mantle.",
+  },
+  {
+    time: "4.1–3.8 billion years ago",
+    title: "The last great bombardment",
+    body: "A period of intense impacts scars the inner worlds. The Moon, Mercury and Mars still carry the craters; on Earth, weather and plate tectonics have erased almost all of them.",
+  },
+  {
+    time: "Today",
+    title: "A mature planetary system",
+    body: "The planets have settled into stable orbits. The Sun is about halfway through its main-sequence life, and the Solar System still sheds dust, comets and the solar wind into interstellar space.",
+  },
+];
+
+const SMALL_WORLDS = [
+  {
+    tag: "Asteroid belt",
+    title: "The rocky middle",
+    body: "Millions of rocky bodies orbit between Mars and Jupiter. They are leftovers from the formation era, kept from becoming a planet by Jupiter's gravity. Ceres alone holds about a third of the belt's mass.",
+    stat: "2.2–3.2 AU",
+    statLabel: "main-belt distance",
+  },
+  {
+    tag: "Kuiper Belt",
+    title: "Beyond Neptune",
+    body: "A broad ring of icy bodies from about 30 to 50 AU. Pluto, Haumea and Makemake live here, along with countless smaller objects. It is a fossil record of the outer disk.",
+    stat: "30–50 AU",
+    statLabel: "distance from the Sun",
+  },
+  {
+    tag: "Oort Cloud",
+    title: "The comet reservoir",
+    body: "A vast, roughly spherical shell of icy bodies far beyond the planets. It has never been imaged directly; its existence is inferred from the paths of long-period comets.",
+    stat: "2,000–100,000 AU",
+    statLabel: "estimated extent",
+  },
+  {
+    tag: "Dwarf planets",
+    title: "Almost planets",
+    body: "Round bodies that share their orbital neighbourhood with smaller objects. The IAU recognises five, but astronomers expect many more to be found in the Kuiper Belt and beyond.",
+    stat: "5",
+    statLabel: "officially recognised",
+  },
+  {
+    tag: "Comets",
+    title: "Icy wanderers",
+    body: "A comet is a nucleus of ice, dust and rock. As it nears the Sun, sublimating ice forms a glowing coma and two tails: one of dust, one of charged gas pushed by the solar wind.",
+    stat: "~1–50 km",
+    statLabel: "typical nucleus size",
+  },
+  {
+    tag: "Ocean moons",
+    title: "Water beneath ice",
+    body: "Europa, Enceladus, Ganymede and Titan may each hide a liquid-water ocean. Tidal heating keeps them warm, making these small worlds prime targets in the search for life.",
+    stat: "4",
+    statLabel: "leading candidates",
+  },
+];
+
+const ASTRONOMY_BASICS = [
+  {
+    term: "Astronomical unit",
+    symbol: "AU",
+    body: "The average distance from Earth to the Sun. It is the natural ruler for distances inside a planetary system.",
+    value: "149.6 million km",
+  },
+  {
+    term: "Light-year",
+    symbol: "ly",
+    body: "The distance light travels in one year. It measures distance, not time — a common source of confusion.",
+    value: "9.46 trillion km",
+  },
+  {
+    term: "Parallax",
+    symbol: "p",
+    body: "The apparent shift of a nearby star against the background as Earth moves around the Sun. The smaller the shift, the farther the star.",
+    value: "1 pc = 3.26 ly",
+  },
+  {
+    term: "Apparent magnitude",
+    symbol: "m",
+    body: "A brightness scale inherited from antiquity. Smaller numbers are brighter; the faintest stars visible to the eye are about magnitude 6.",
+    value: "Sun: −26.7",
+  },
+  {
+    term: "Spectroscopy",
+    symbol: "λ",
+    body: "Splitting light into its wavelengths reveals which elements are present. It is how we know what stars, planets and atmospheres are made of.",
+    value: "chemical fingerprint",
+  },
+  {
+    term: "Redshift",
+    symbol: "z",
+    body: "The stretching of light from receding objects. The farther a galaxy is, the more its light is shifted toward the red — evidence that space itself is expanding.",
+    value: "expansion of space",
+  },
+];
+
+const MISSIONS = [
+  {
+    name: "Voyager 1 & 2",
+    year: "1977",
+    body: "The twin probes toured the outer planets and kept going. Voyager 1 entered interstellar space in 2012; Voyager 2 followed in 2018.",
+    stat: "Interstellar space",
+  },
+  {
+    name: "Hubble Space Telescope",
+    year: "1990",
+    body: "Hubble's deep fields revealed thousands of galaxies in patches of apparently empty sky and helped measure the age and expansion of the universe.",
+    stat: "30+ years in orbit",
+  },
+  {
+    name: "Cassini–Huygens",
+    year: "1997–2017",
+    body: "Cassini mapped Saturn and its rings for thirteen years, while the Huygens probe landed on Titan — the first landing in the outer Solar System.",
+    stat: "Titan landing",
+  },
+  {
+    name: "New Horizons",
+    year: "2006",
+    body: "New Horizons flew past Pluto in 2015, revealing nitrogen glaciers and a heart-shaped plain, then continued into the Kuiper Belt.",
+    stat: "Pluto flyby, 2015",
+  },
+  {
+    name: "James Webb Space Telescope",
+    year: "2021",
+    body: "JWST observes in infrared from a point 1.5 million km from Earth. It studies the first galaxies, exoplanet atmospheres and the birth of stars.",
+    stat: "Infrared eye",
+  },
+  {
+    name: "Parker Solar Probe",
+    year: "2018",
+    body: "Parker has flown inside the Sun's corona, sampling the plasma and magnetic fields that drive the solar wind and space weather.",
+    stat: "Touching the corona",
+  },
+];
+
 const SCALE = [
   {
     value: "384,400 km",
@@ -519,7 +817,7 @@ const SCALE = [
   {
     value: "1 AU",
     label: "Earth to the Sun",
-    note: "149.6 million km · sunlight takes 8 min 20 s",
+    note: "149.6 million km · sunlight takes 8 min 19 s",
     width: 18,
   },
   {
@@ -551,6 +849,46 @@ const SCALE = [
     label: "Observable universe",
     note: "The farthest light that has reached us",
     width: 100,
+  },
+];
+
+/* Our address, written the way a postal address is written: each line
+   contains the one above it. */
+const COSMIC_ADDRESS = [
+  {
+    name: "Earth",
+    note: "you are here",
+    scale: "12,742 km across",
+  },
+  {
+    name: "The Solar System",
+    note: "one star, eight planets",
+    scale: "≈ 2 light-years to the Oort cloud",
+  },
+  {
+    name: "The Orion Arm",
+    note: "a spur of the Milky Way",
+    scale: "≈ 10,000 light-years long",
+  },
+  {
+    name: "The Milky Way",
+    note: "a barred spiral galaxy",
+    scale: "≈ 100,000 light-years across",
+  },
+  {
+    name: "The Local Group",
+    note: "our galaxy's neighbourhood",
+    scale: "≈ 10 million light-years across",
+  },
+  {
+    name: "Laniakea",
+    note: "the supercluster we belong to",
+    scale: "≈ 520 million light-years across",
+  },
+  {
+    name: "The Observable Universe",
+    note: "everything light has reached",
+    scale: "≈ 93 billion light-years across",
   },
 ];
 
@@ -1019,6 +1357,76 @@ function SizeCompare({
 }
 
 /* ------------------------------------------------------------------ */
+/*  Share                                                              */
+/* ------------------------------------------------------------------ */
+
+function ShareButton({ slug, name }: { slug: string; name: string }) {
+  const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timer.current !== null) window.clearTimeout(timer.current);
+    };
+  }, []);
+
+  const copy = useCallback(async () => {
+    const url = `${window.location.origin}${window.location.pathname}#planet-${slug}`;
+    let ok = false;
+
+    try {
+      await navigator.clipboard.writeText(url);
+      ok = true;
+    } catch {
+      try {
+        const field = document.createElement("textarea");
+        field.value = url;
+        field.setAttribute("readonly", "");
+        field.style.position = "fixed";
+        field.style.top = "-1000px";
+        field.style.opacity = "0";
+        document.body.appendChild(field);
+        field.select();
+        ok = document.execCommand("copy");
+        field.remove();
+      } catch {
+        ok = false;
+      }
+    }
+
+    setStatus(ok ? "copied" : "failed");
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setStatus("idle"), 2600);
+  }, [slug]);
+
+  return (
+    <button
+      type="button"
+      className={`share-button${status === "copied" ? " is-copied" : ""}${status === "failed" ? " is-failed" : ""}`}
+      onClick={copy}
+      aria-label={`Copy a link to the ${name} dossier`}
+    >
+      <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+        <path
+          d="M6.4 9.6 9.6 6.4M7.2 4.4l1.1-1.1a2.9 2.9 0 0 1 4.1 4.1L11.3 8.5M8.8 11.6l-1.1 1.1a2.9 2.9 0 0 1-4.1-4.1l1.1-1.1"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+        />
+      </svg>
+      <span aria-live="polite">
+        {status === "copied"
+          ? "Link copied"
+          : status === "failed"
+            ? "Copy failed"
+            : "Copy link"}
+      </span>
+    </button>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /*  Planet dossier                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -1046,11 +1454,6 @@ function PlanetDetail({
       <div className="detail-visual">
         <span className="detail-orbit" aria-hidden="true" />
         <PlanetGlobe planet={planet} />
-        <p className="visual-caption">
-          NASA-derived surface map
-          <br />
-          Rotation is stylised; the data is real.
-        </p>
       </div>
 
       <div className="detail-copy" key={planet.slug}>
@@ -1117,9 +1520,38 @@ function PlanetDetail({
             <span>Axial tilt</span>
             <strong>{planet.axialTilt}</strong>
           </div>
+          <div className="fact">
+            <span>Mean density</span>
+            <strong>{planet.density}</strong>
+          </div>
+          <div className="fact">
+            <span>Escape velocity</span>
+            <strong>{planet.escapeVelocity}</strong>
+          </div>
+          <div className="fact">
+            <span>{isSun ? "Galactic speed" : "Orbital speed"}</span>
+            <strong>{planet.orbitalSpeed}</strong>
+          </div>
+          <div className="fact">
+            <span>Rings</span>
+            <strong>{planet.rings}</strong>
+          </div>
           <div className="fact fact-atmosphere">
             <span>{isSun ? "Composition" : "Atmosphere"}</span>
             <strong>{planet.atmosphere}</strong>
+          </div>
+          <div className="fact fact-wide">
+            <span>Discovery</span>
+            <strong>{planet.discovery}</strong>
+          </div>
+          <div className="fact fact-wide fact-light">
+            <span>Sunlight travel</span>
+            <strong>
+              <span className="fact-light-time">
+                {lightTimeLabel(isSun ? 1 : planet.distanceAu)}
+              </span>
+              <em>from the Sun to {isSun ? "Earth" : planet.name}</em>
+            </strong>
           </div>
         </div>
 
@@ -1143,6 +1575,7 @@ function PlanetDetail({
           >
             <span aria-hidden="true">←</span> {previous.name}
           </button>
+          <ShareButton slug={planet.slug} name={planet.name} />
           <button
             type="button"
             className="detail-nav-button next"
@@ -1153,6 +1586,96 @@ function PlanetDetail({
         </div>
       </div>
     </article>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Black hole preview                                                 */
+/* ------------------------------------------------------------------ */
+
+function BlackHolePreview() {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+
+  useEffect(() => {
+    const sync = () => setFullscreen(isFullscreenFor(stageRef.current));
+    return listenForFullscreenChange(sync);
+  }, []);
+
+  const toggle = useCallback(async () => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    await toggleFullscreen(stage);
+  }, []);
+
+  return (
+    <div className="blackhole-feature reveal" data-delay="60">
+      <div
+        className={`bh-stage${fullscreen ? " is-fullscreen" : ""}`}
+        ref={stageRef}
+        role="button"
+        tabIndex={0}
+        aria-pressed={fullscreen}
+        aria-label={
+          fullscreen
+            ? "Exit the black hole fullscreen view"
+            : "Open the black hole illustration in fullscreen"
+        }
+        onClick={toggle}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            void toggle();
+          }
+        }}
+      >
+        <BlackHoleCanvas />
+        <span className="bh-label bh-label-disk" aria-hidden="true">
+          Lensed accretion disk
+        </span>
+        <span className="bh-label bh-label-horizon" aria-hidden="true">
+          Event horizon
+        </span>
+        <span className="bh-expand" aria-hidden="true">
+          <span className="bh-expand-icon">⛶</span>
+          {fullscreen ? "Click to close" : "Click to expand"}
+        </span>
+      </div>
+
+      <div className="bh-copy">
+        <p className="science-tag">Gravity at its limit</p>
+        <h3>Where light stops.</h3>
+        <p className="bh-intro">
+          A black hole is a concentration of mass so dense that spacetime folds
+          around it. Matter spiralling inward is heated until it glows, tracing
+          the accretion disk — while the dark circle at its heart is the event
+          horizon, the point of no return. The disk&apos;s far side is bent up
+          and over the shadow by the hole&apos;s own gravity.
+        </p>
+
+        <div className="bh-stats">
+          <div>
+            <strong>4.3 million M☉</strong>
+            <span>Sagittarius A*</span>
+          </div>
+          <div>
+            <strong>6.5 billion M☉</strong>
+            <span>M87*, first imaged</span>
+          </div>
+          <div>
+            <strong>2019</strong>
+            <span>Event Horizon Telescope</span>
+          </div>
+        </div>
+
+        <p className="bh-note">
+          Ray-traced Schwarzschild geometry: a thin disk from the innermost
+          stable orbit (3 Rs) outward, with gravitational lensing, Doppler
+          beaming and redshift computed per pixel. An illustration, not a
+          photograph.
+        </p>
+      </div>
+    </div>
   );
 }
 
@@ -1214,6 +1737,9 @@ export default function Home() {
   const handleSelect = useCallback(
     (planet: Planet, scroll: boolean) => {
       setSelected(planet);
+      if (typeof window !== "undefined") {
+        window.history.replaceState(null, "", `#planet-${planet.slug}`);
+      }
       if (scroll) {
         window.requestAnimationFrame(() => {
           detailRef.current?.scrollIntoView({
@@ -1228,6 +1754,39 @@ export default function Home() {
     },
     [],
   );
+
+  /* Deep links: #planet-mars opens that dossier directly, so a single
+     world can be shared without sharing the whole page. */
+  useEffect(() => {
+    const openFromHash = (initial: boolean) => {
+      const match = window.location.hash.match(/^#planet-([a-z]+)$/);
+      if (!match) return false;
+      const body = BODIES.find((item) => item.slug === match[1]);
+      if (!body) return false;
+
+      setSelected(body);
+      const jump = () => {
+        document.getElementById("planet-profile")?.scrollIntoView({
+          behavior:
+            initial ||
+            window.matchMedia("(prefers-reduced-motion: reduce)").matches
+              ? "auto"
+              : "smooth",
+          block: "start",
+        });
+      };
+      if (initial) window.setTimeout(jump, 240);
+      else window.requestAnimationFrame(jump);
+      return true;
+    };
+
+    openFromHash(true);
+    const onHashChange = () => {
+      openFromHash(false);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -1265,6 +1824,9 @@ export default function Home() {
 
   return (
     <>
+      <a className="skip-link" href="#main-content">
+        Skip to content
+      </a>
       <ScrollChrome />
       <CosmicBackground />
       <div
@@ -1290,7 +1852,9 @@ export default function Home() {
         </a>
         <nav aria-label="Main navigation">
           <a href="#explorer">Solar system</a>
+          <a href="#formation">Formation</a>
           <a href="#sciences">Sciences</a>
+          <a href="#basics">Essentials</a>
           <a href="#cosmology">Cosmology</a>
           <a href="#wonders">Wonders</a>
         </nav>
@@ -1299,7 +1863,7 @@ export default function Home() {
         </a>
       </header>
 
-      <main>
+      <main id="main-content" tabIndex={-1}>
         {/* ---------------------------------------------------------- */}
         <section className="hero" id="home">
           <div className="hero-halo" aria-hidden="true" />
@@ -1397,6 +1961,19 @@ export default function Home() {
               />
             </div>
 
+            <div className="solar-stats reveal" data-delay="120">
+              {SOLAR_STATS.map((item) => (
+                <div className="solar-stat" key={item.label}>
+                  <p className="solar-stat-value">
+                    {item.value}
+                    <span>{item.unit}</span>
+                  </p>
+                  <p className="solar-stat-label">{item.label}</p>
+                  <p className="solar-stat-note">{item.note}</p>
+                </div>
+              ))}
+            </div>
+
             <SizeCompare
               selected={selected.slug}
               onSelect={(body) => handleSelect(body, true)}
@@ -1413,6 +1990,83 @@ export default function Home() {
               globes are drawn from public NASA-derived surface maps; ring and
               cloud detail is illustrative.
             </p>
+          </div>
+        </section>
+
+        {/* ---------------------------------------------------------- */}
+        <section className="section formation-section" id="formation">
+          <div className="section-wrap">
+            <div className="section-heading reveal">
+              <p className="eyebrow">
+                <span className="eyebrow-star" aria-hidden="true" />
+                How it began
+              </p>
+              <h2>One cloud, four and a half billion years</h2>
+              <p className="section-intro">
+                The Solar System was not assembled in an instant. It grew from a
+                cold cloud of gas and dust into a disk, then into worlds — and it
+                is still changing today.
+              </p>
+            </div>
+
+            <ol className="formation-grid reveal">
+              {FORMATION.map((step, index) => (
+                <li className="formation-step" key={step.title}>
+                  <span className="formation-index" aria-hidden="true">
+                    {String(index + 1).padStart(2, "0")}
+                  </span>
+                  <time className="formation-time">{step.time}</time>
+                  <h3>{step.title}</h3>
+                  <p>{step.body}</p>
+                </li>
+              ))}
+            </ol>
+
+            <div className="formation-note reveal">
+              <span className="note-mark" aria-hidden="true">✧</span>
+              <p>
+                <strong>The frost line shaped the planets.</strong> Inside about
+                3 AU, water stayed vapour, so only rock and metal could
+                condense. Beyond it, ice added mass quickly — enough for the
+                giant planets to capture hydrogen and helium from the disk.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        {/* ---------------------------------------------------------- */}
+        <section className="section small-worlds-section" id="small-worlds">
+          <div className="section-wrap">
+            <div className="section-heading reveal">
+              <p className="eyebrow">
+                <span className="eyebrow-star" aria-hidden="true" />
+                The rest of the family
+              </p>
+              <h2>Small worlds, belts and icy leftovers</h2>
+              <p className="section-intro">
+                Planets are only the largest members of the Solar System.
+                Asteroids, comets, dwarf planets and ocean moons hold much of
+                its history — and some of its best chances for life.
+              </p>
+            </div>
+
+            <div className="small-world-grid">
+              {SMALL_WORLDS.map((world, index) => (
+                <article
+                  className="small-world-card reveal"
+                  key={world.title}
+                  style={{ transitionDelay: `${(index % 3) * 70}ms` }}
+                >
+                  <p className="small-world-tag">{world.tag}</p>
+                  <h3>{world.title}</h3>
+                  <p>{world.body}</p>
+                  <div className="small-world-stat">
+                    <strong>{world.stat}</strong>
+                    <span>{world.statLabel}</span>
+                  </div>
+                </article>
+              ))}
+            </div>
           </div>
         </section>
 
@@ -1448,6 +2102,34 @@ export default function Home() {
                   </div>
                 </div>
               ))}
+            </div>
+
+            <div className="cosmic-address reveal">
+              <div className="cosmic-address-copy">
+                <p className="eyebrow">
+                  <span className="eyebrow-star" aria-hidden="true" />
+                  Your cosmic address
+                </p>
+                <h3>You are here.</h3>
+                <p>
+                  Read outward and the address becomes a set of nested
+                  envelopes — each line containing everything written after it.
+                </p>
+              </div>
+              <ol className="address-ladder">
+                {COSMIC_ADDRESS.map((item, index) => (
+                  <li
+                    key={item.name}
+                    style={{ "--depth": index } as Vars}
+                    className={index === 0 ? "is-here" : undefined}
+                  >
+                    <span className="address-pin" aria-hidden="true" />
+                    <span className="address-name">{item.name}</span>
+                    <span className="address-note">{item.note}</span>
+                    <span className="address-scale">{item.scale}</span>
+                  </li>
+                ))}
+              </ol>
             </div>
 
             <p className="light-year-note reveal">
@@ -1509,6 +2191,64 @@ export default function Home() {
                 distances; gravitational lensing weighs distant clusters;
                 sample-return missions bring pieces of other worlds home.
               </p>
+            </div>
+          </div>
+        </section>
+
+        {/* ---------------------------------------------------------- */}
+        <section className="section basics-section" id="basics">
+          <div className="section-wrap">
+            <div className="section-heading reveal">
+              <p className="eyebrow">
+                <span className="eyebrow-star" aria-hidden="true" />
+                Astronomy essentials
+              </p>
+              <h2>The units and tools of the sky</h2>
+              <p className="section-intro">
+                Astronomy runs on a small set of ideas and units. Learn these
+                six and most of the numbers on this page begin to make sense.
+              </p>
+            </div>
+
+            <div className="basics-grid">
+              {ASTRONOMY_BASICS.map((item, index) => (
+                <article
+                  className="basics-card reveal"
+                  key={item.term}
+                  style={{ transitionDelay: `${(index % 3) * 60}ms` }}
+                >
+                  <div className="basics-head">
+                    <span className="basics-symbol" aria-hidden="true">
+                      {item.symbol}
+                    </span>
+                    <h3>{item.term}</h3>
+                  </div>
+                  <p>{item.body}</p>
+                  <p className="basics-value">{item.value}</p>
+                </article>
+              ))}
+            </div>
+
+            <div className="missions-block reveal">
+              <div className="missions-head">
+                <p className="eyebrow">
+                  <span className="eyebrow-star" aria-hidden="true" />
+                  Machines that changed the map
+                </p>
+                <h3>Six missions worth knowing</h3>
+              </div>
+              <div className="missions-grid">
+                {MISSIONS.map((mission) => (
+                  <article className="mission-card" key={mission.name}>
+                    <div className="mission-top">
+                      <span className="mission-year">{mission.year}</span>
+                      <strong>{mission.stat}</strong>
+                    </div>
+                    <h4>{mission.name}</h4>
+                    <p>{mission.body}</p>
+                  </article>
+                ))}
+              </div>
             </div>
           </div>
         </section>
@@ -1606,6 +2346,8 @@ export default function Home() {
                 the hardest to explain. Every answer opens a larger question.
               </p>
             </div>
+
+            <BlackHolePreview />
 
             <div className="wonders-grid">
               {WONDERS.map((wonder, index) => (

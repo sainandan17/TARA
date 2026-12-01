@@ -1,6 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  isFullscreenFor,
+  listenForFullscreenChange,
+  toggleFullscreen,
+} from "./fullscreen";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -17,6 +22,8 @@ type OrreryPlanet = {
   axialTilt: string;
   spin: number;
   periodLabel: string;
+  eccentricity?: number;
+  inclination?: number;
   ring?: "saturn" | "uranus";
 };
 
@@ -102,6 +109,7 @@ export default function Orrery3D({
   selectedSlug,
   onPick,
 }: Orrery3DProps) {
+  const shellRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const mountRef = useRef<HTMLDivElement>(null);
   const clockRef = useRef<HTMLSpanElement>(null);
@@ -118,6 +126,7 @@ export default function Orrery3D({
   const [mode, setMode] = useState<Mode>("play");
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
 
   const speedRef = useRef(2);
   const modeRef = useRef<Mode>("play");
@@ -141,6 +150,17 @@ export default function Orrery3D({
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
+
+  useEffect(() => {
+    const sync = () => setFullscreen(isFullscreenFor(shellRef.current));
+    return listenForFullscreenChange(sync);
+  }, []);
+
+  const handleFullscreen = useCallback(async () => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    await toggleFullscreen(shell);
+  }, []);
 
   /* Live Earth readout — always true to the wall clock, independent of the
      simulation speed, so the page always shows Earth's real position. */
@@ -264,10 +284,16 @@ export default function Orrery3D({
       disposables.push(galaxyGeometry, galaxyMaterial);
       scene.add(new THREE.Mesh(galaxyGeometry, galaxyMaterial));
 
-      /* ---------------- light ---------------- */
-      scene.add(new THREE.AmbientLight(0xc8d0e2, 0.44));
-      const sunlight = new THREE.PointLight(0xfff0d6, 3.3, 0, 0);
+      /* ---------------- light ----------------
+         A warm key from the Sun, a cool hemisphere fill and a faint blue
+         rim keep the night sides readable without flattening the spheres. */
+      scene.add(new THREE.AmbientLight(0x8fa6c8, 0.26));
+      scene.add(new THREE.HemisphereLight(0x9fc4ff, 0x05070c, 0.42));
+      const sunlight = new THREE.PointLight(0xfff2dc, 4.1, 0, 0);
       scene.add(sunlight);
+      const rimLight = new THREE.DirectionalLight(0x6f9fe8, 0.38);
+      rimLight.position.set(-48, 62, -36);
+      scene.add(rimLight);
 
       /* ---------------- sun ---------------- */
       const sunTexture = loader.load("/textures/2k_sun.jpg");
@@ -422,6 +448,27 @@ export default function Orrery3D({
       makeGlow(SUN_RADIUS * 6.4, 0.38);
       makeGlow(SUN_RADIUS * 3.4, 0.6);
 
+      /* A neutral soft halo reused by every planet. */
+      const haloTexture = (() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 128;
+        canvas.height = 128;
+        const context = canvas.getContext("2d");
+        if (context) {
+          const gradient = context.createRadialGradient(64, 64, 0, 64, 64, 64);
+          gradient.addColorStop(0, "rgba(255, 255, 255, 0.7)");
+          gradient.addColorStop(0.28, "rgba(255, 255, 255, 0.26)");
+          gradient.addColorStop(0.62, "rgba(255, 255, 255, 0.07)");
+          gradient.addColorStop(1, "rgba(255, 255, 255, 0)");
+          context.fillStyle = gradient;
+          context.fillRect(0, 0, 128, 128);
+        }
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        return texture;
+      })();
+      disposables.push(haloTexture);
+
       /* ---------------- planet orbits ---------------- */
       const sqrtMin = Math.sqrt(0.387);
       const sqrtMax = Math.sqrt(30.07);
@@ -432,14 +479,31 @@ export default function Orrery3D({
 
       const orbitLines = new Map<string, import("three").LineBasicMaterial>();
 
+      /* A mild ellipse keeps each orbit from reading as a perfect ring,
+         and the real inclinations are lifted a little so the planes are
+         visibly separate at the camera's shallow angle. */
+      const orbitShape = (base: number, e: number, angle: number) =>
+        (base * (1 - e * e)) / (1 + e * Math.cos(angle));
+      const orbitTilt = (planet: OrreryPlanet) => {
+        const tilt = (((planet.inclination ?? 0) * Math.PI) / 180) * 1.7;
+        return { sin: Math.sin(tilt), cos: Math.cos(tilt) };
+      };
+
       planets.forEach((planet) => {
         const radius = orbitRadius(planet.distanceAu);
+        const e = planet.eccentricity ?? 0;
+        const tilt = orbitTilt(planet);
         const points: import("three").Vector3[] = [];
         const segments = 256;
         for (let i = 0; i < segments; i += 1) {
           const angle = (i / segments) * Math.PI * 2;
+          const rr = orbitShape(radius, e, angle);
           points.push(
-            new THREE.Vector3(Math.cos(angle) * radius, 0, Math.sin(angle) * radius),
+            new THREE.Vector3(
+              Math.cos(angle) * rr,
+              Math.sin(angle) * rr * tilt.sin,
+              Math.sin(angle) * rr * tilt.cos,
+            ),
           );
         }
         const geometry = new THREE.BufferGeometry().setFromPoints(points);
@@ -448,6 +512,7 @@ export default function Orrery3D({
           transparent: true,
           opacity: 0.34,
           depthWrite: false,
+          blending: THREE.AdditiveBlending,
         });
         const line = new THREE.LineLoop(geometry, material);
         line.renderOrder = -1;
@@ -456,11 +521,123 @@ export default function Orrery3D({
         disposables.push(geometry, material);
       });
 
+      /* ---------------- ecliptic plane ----------------
+         A faint luminous disc beneath the orbits. At the shallow camera
+         angle it reads as a stage, giving the system a floor and a clear
+         sense of depth instead of floating in flat black. */
+      const eclipticMaterial = new THREE.ShaderMaterial({
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          varying vec2 vUv;
+          void main() {
+            vec2 p = vUv * 2.0 - 1.0;
+            float r = length(p);
+            if (r > 1.0) discard;
+
+            float falloff = smoothstep(1.0, 0.12, r);
+            float core = smoothstep(0.6, 0.0, r);
+            float ringA = smoothstep(0.982, 1.0, sin(r * 92.0) * 0.5 + 0.5) * 0.16;
+            float ringB = smoothstep(0.988, 1.0, sin(r * 37.0 + 1.3) * 0.5 + 0.5) * 0.1;
+            float spokes = smoothstep(0.94, 1.0, sin(atan(p.y, p.x) * 24.0) * 0.5 + 0.5)
+              * 0.05 * smoothstep(0.18, 0.9, r);
+
+            float alpha = falloff * 0.16 + core * 0.06 + ringA + ringB + spokes;
+            vec3 col = mix(vec3(0.035, 0.075, 0.15), vec3(0.24, 0.46, 0.78), falloff);
+            gl_FragColor = vec4(col, alpha);
+          }
+        `,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+      });
+      const ecliptic = new THREE.Mesh(
+        new THREE.PlaneGeometry(ORBIT_OUTER * 2.5, ORBIT_OUTER * 2.5),
+        eclipticMaterial,
+      );
+      ecliptic.rotation.x = -Math.PI / 2;
+      ecliptic.position.y = -0.4;
+      ecliptic.renderOrder = -2;
+      scene.add(ecliptic);
+      disposables.push(ecliptic.geometry, eclipticMaterial);
+
+      /* ---------------- asteroid belt ----------------
+         A dusting of rock between Mars and Jupiter, scattered above and
+         below the ecliptic so the belt has real volume. */
+      const beltCount = 2200;
+      const beltPositions = new Float32Array(beltCount * 3);
+      for (let i = 0; i < beltCount; i += 1) {
+        const au = 2.1 + Math.random() * 1.25;
+        const radius = orbitRadius(au) + (Math.random() - 0.5) * 1.5;
+        const angle = Math.random() * Math.PI * 2;
+        beltPositions[i * 3] = Math.cos(angle) * radius;
+        beltPositions[i * 3 + 1] = (Math.random() - 0.5) * 1.15;
+        beltPositions[i * 3 + 2] = Math.sin(angle) * radius;
+      }
+      const beltGeometry = new THREE.BufferGeometry();
+      beltGeometry.setAttribute(
+        "position",
+        new THREE.BufferAttribute(beltPositions, 3),
+      );
+      const beltMaterial = new THREE.PointsMaterial({
+        color: 0xb9a88e,
+        size: 0.34,
+        sizeAttenuation: true,
+        transparent: true,
+        opacity: 0.58,
+        depthWrite: false,
+      });
+      const beltGroup = new THREE.Group();
+      beltGroup.add(new THREE.Points(beltGeometry, beltMaterial));
+      scene.add(beltGroup);
+      disposables.push(beltGeometry, beltMaterial);
+
+      /* ---------------- Kuiper belt ----------------
+         A colder, bluer ring just beyond Neptune. */
+      const kuiperCount = 2600;
+      const kuiperPositions = new Float32Array(kuiperCount * 3);
+      for (let i = 0; i < kuiperCount; i += 1) {
+        const au = 30.2 + Math.random() * 12;
+        const radius = orbitRadius(au) + (Math.random() - 0.5) * 2.6;
+        const angle = Math.random() * Math.PI * 2;
+        kuiperPositions[i * 3] = Math.cos(angle) * radius;
+        kuiperPositions[i * 3 + 1] = (Math.random() - 0.5) * 2.2;
+        kuiperPositions[i * 3 + 2] = Math.sin(angle) * radius;
+      }
+      const kuiperGeometry = new THREE.BufferGeometry();
+      kuiperGeometry.setAttribute(
+        "position",
+        new THREE.BufferAttribute(kuiperPositions, 3),
+      );
+      const kuiperMaterial = new THREE.PointsMaterial({
+        color: 0x8fb6e0,
+        size: 0.3,
+        sizeAttenuation: true,
+        transparent: true,
+        opacity: 0.4,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const kuiperGroup = new THREE.Group();
+      kuiperGroup.add(new THREE.Points(kuiperGeometry, kuiperMaterial));
+      scene.add(kuiperGroup);
+      disposables.push(kuiperGeometry, kuiperMaterial);
+
       /* ---------------- Earth's live orbit arc ----------------
          The mint arc traces how far Earth has travelled since perihelion.
          In real-time mode its tip is where Earth actually is right now. */
       const earthPlanet = planets.find((planet) => planet.slug === "earth");
       const earthOrbit = orbitRadius(earthPlanet?.distanceAu ?? 1);
+      const earthEcc = earthPlanet?.eccentricity ?? 0;
+      const earthTilt = earthPlanet
+        ? orbitTilt(earthPlanet)
+        : { sin: 0, cos: 1 };
       const arcSegments = 192;
       const arcPositions = new Float32Array((arcSegments + 1) * 3);
       const arcGeometry = new THREE.BufferGeometry();
@@ -478,6 +655,7 @@ export default function Orrery3D({
       });
       const earthArc = new THREE.Line(arcGeometry, arcMaterial);
       earthArc.renderOrder = 0;
+      earthArc.frustumCulled = false;
       scene.add(earthArc);
       disposables.push(arcGeometry, arcMaterial);
 
@@ -540,6 +718,9 @@ export default function Orrery3D({
         clouds?: import("three").Object3D;
         radius: number;
         marker: import("three").Sprite;
+        eccentricity: number;
+        tiltSin: number;
+        tiltCos: number;
       };
 
       const built: BuiltPlanet[] = [];
@@ -572,6 +753,15 @@ export default function Orrery3D({
 
       planets.forEach((planet) => {
         const radius = BODY_RADIUS[planet.slug] ?? 2;
+        const eccentricity = planet.eccentricity ?? 0;
+        const orbitPlane = orbitTilt(planet);
+        const accentParts = planet.accent.match(/[\d.]+/g) ?? [];
+        const accentColor = new THREE.Color(
+          accentParts.length >= 3
+            ? `rgb(${accentParts[0]}, ${accentParts[1]}, ${accentParts[2]})`
+            : 0x88aaff,
+        );
+
         const pivot = new THREE.Group();
         const tilt = new THREE.Group();
         tilt.rotation.z =
@@ -593,6 +783,52 @@ export default function Orrery3D({
         mesh.rotation.y = Math.random() * Math.PI;
         tilt.add(mesh);
         disposables.push(material);
+
+        /* A thin fresnel rim and a soft halo read as atmosphere and give
+           every sphere a rounded silhouette against the black. */
+        const rimMaterial = new THREE.ShaderMaterial({
+          uniforms: { uColor: { value: accentColor } },
+          vertexShader: `
+            varying vec3 vNormal;
+            varying vec3 vView;
+            void main() {
+              vNormal = normalize(normalMatrix * normal);
+              vec4 mv = modelViewMatrix * vec4(position, 1.0);
+              vView = normalize(-mv.xyz);
+              gl_Position = projectionMatrix * mv;
+            }
+          `,
+          fragmentShader: `
+            uniform vec3 uColor;
+            varying vec3 vNormal;
+            varying vec3 vView;
+            void main() {
+              float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 3.2);
+              gl_FragColor = vec4(uColor, rim * 0.38);
+            }
+          `,
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        const rimShell = new THREE.Mesh(unitSphere, rimMaterial);
+        rimShell.scale.setScalar(radius * 1.045);
+        tilt.add(rimShell);
+        disposables.push(rimMaterial);
+
+        const halo = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: haloTexture,
+            color: accentColor,
+            transparent: true,
+            opacity: 0.3,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          }),
+        );
+        halo.scale.setScalar(radius * 3.4);
+        pivot.add(halo);
+        disposables.push(halo.material);
 
         let clouds: import("three").Object3D | undefined;
         if (planet.slug === "earth") {
@@ -705,6 +941,9 @@ export default function Orrery3D({
           clouds,
           radius,
           marker,
+          eccentricity,
+          tiltSin: orbitPlane.sin,
+          tiltCos: orbitPlane.cos,
         });
       });
 
@@ -758,6 +997,7 @@ export default function Orrery3D({
       let elevation = 0.66;
       let cameraDistance = 170;
       let zoom = 1;
+      let targetZoom = 1;
       const MIN_ZOOM = 0.7;
       const MAX_ZOOM = 7;
       let stageWidth = 0;
@@ -912,13 +1152,11 @@ export default function Orrery3D({
       const onWheel = (event: WheelEvent) => {
         event.preventDefault();
         const factor = Math.exp(-event.deltaY * 0.0015);
-        zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * factor));
-        placeCamera();
+        targetZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, targetZoom * factor));
       };
 
       const onDoubleClick = () => {
-        zoom = 1;
-        placeCamera();
+        targetZoom = 1;
       };
 
       canvas.addEventListener("pointerdown", onPointerDown);
@@ -935,12 +1173,36 @@ export default function Orrery3D({
         simDays = (Date.now() - J2000_MS) / DAY_MS;
       };
 
+      /* Skip drawing while the stage is off screen or the tab is hidden.
+         The clock is still advanced so resuming never produces a jump. */
+      let onScreen = true;
+      let tabVisible = !document.hidden;
+      const visibilityObserver =
+        typeof IntersectionObserver !== "undefined"
+          ? new IntersectionObserver(
+              (entries) => {
+                onScreen = entries.some((entry) => entry.isIntersecting);
+              },
+              { rootMargin: "240px" },
+            )
+          : null;
+      visibilityObserver?.observe(mount);
+      const onVisibilityChange = () => {
+        tabVisible = !document.hidden;
+      };
+      document.addEventListener("visibilitychange", onVisibilityChange);
+
       let frame = 0;
       let last = performance.now();
 
       const update = (now: number) => {
         const dt = Math.min((now - last) / 1000, 0.1);
         last = now;
+
+        if (!onScreen || !tabVisible) {
+          frame = window.requestAnimationFrame(update);
+          return;
+        }
 
         if (modeRef.current === "live") {
           simDays = (Date.now() - J2000_MS) / DAY_MS;
@@ -953,6 +1215,11 @@ export default function Orrery3D({
         const idle = reduced ? 0 : Math.sin(now * 0.00009) * 0.022;
         const targetAzimuth = userAzimuth + idle;
         azimuth += (targetAzimuth - azimuth) * 0.06;
+        if (Math.abs(targetZoom - zoom) > 0.0005) {
+          zoom += (targetZoom - zoom) * 0.12;
+        } else {
+          zoom = targetZoom;
+        }
         if (
           stageWidth &&
           stageHeight &&
@@ -962,6 +1229,11 @@ export default function Orrery3D({
         }
         placeCamera();
 
+        /* The belts turn almost imperceptibly, but the drift is enough to
+           separate them from the orbit lines. */
+        beltGroup.rotation.y += dt * 0.006;
+        kuiperGroup.rotation.y -= dt * 0.003;
+
         const days = simDays;
 
         built.forEach((item) => {
@@ -969,10 +1241,11 @@ export default function Orrery3D({
           const angle =
             ((item.planet.startAngle ?? 0) + (days / item.planet.periodDays) * 360) *
             (Math.PI / 180);
+          const rr = orbitShape(orbit, item.eccentricity, angle);
           item.pivot.position.set(
-            Math.cos(angle) * orbit,
-            0,
-            Math.sin(angle) * orbit,
+            Math.cos(angle) * rr,
+            Math.sin(angle) * rr * item.tiltSin,
+            Math.sin(angle) * rr * item.tiltCos,
           );
           item.spin.rotation.y += dt * (Math.PI * 2) / Math.max(item.planet.spin, 1);
           if (item.clouds) {
@@ -994,12 +1267,12 @@ export default function Orrery3D({
         const sweep = earthPhase * Math.PI * 2;
         for (let i = 0; i <= arcSegments; i += 1) {
           const angle = perihelionAngle + (i / arcSegments) * sweep;
-          arcPositions[i * 3] = Math.cos(angle) * earthOrbit;
-          arcPositions[i * 3 + 1] = 0.03;
-          arcPositions[i * 3 + 2] = Math.sin(angle) * earthOrbit;
+          const rr = orbitShape(earthOrbit, earthEcc, angle);
+          arcPositions[i * 3] = Math.cos(angle) * rr;
+          arcPositions[i * 3 + 1] = Math.sin(angle) * rr * earthTilt.sin + 0.04;
+          arcPositions[i * 3 + 2] = Math.sin(angle) * rr * earthTilt.cos;
         }
         arcGeometry.attributes.position.needsUpdate = true;
-        arcGeometry.computeBoundingSphere();
 
         if (sunMarker.visible) {
           const pulse = 1 + Math.sin(now * 0.003) * 0.06;
@@ -1025,6 +1298,8 @@ export default function Orrery3D({
       cleanup = () => {
         window.cancelAnimationFrame(frame);
         observer.disconnect();
+        visibilityObserver?.disconnect();
+        document.removeEventListener("visibilitychange", onVisibilityChange);
         canvas.removeEventListener("pointerdown", onPointerDown);
         canvas.removeEventListener("pointermove", onPointerMove);
         canvas.removeEventListener("pointerup", onPointerUp);
@@ -1070,7 +1345,7 @@ export default function Orrery3D({
   }, []);
 
   return (
-    <div className="orrery-shell">
+    <div className={`orrery-shell${fullscreen ? " is-fullscreen" : ""}`} ref={shellRef}>
       <div className="orrery-toolbar">
         <div
           className={`sim-clock${mode === "paused" ? " is-paused" : ""}${mode === "live" ? " is-live" : ""}`}
@@ -1139,6 +1414,20 @@ export default function Orrery3D({
         aria-label="Interactive three-dimensional model of the Solar System. Drag to orbit the camera, and choose a planet to open its dossier."
       >
         <div className="orrery-canvas-mount" ref={mountRef} />
+        <button
+          type="button"
+          className={`stage-expand${fullscreen ? " is-active" : ""}`}
+          onClick={handleFullscreen}
+          aria-pressed={fullscreen}
+          aria-label={
+            fullscreen
+              ? "Exit the Solar System fullscreen view"
+              : "Open the Solar System in fullscreen"
+          }
+        >
+          <span aria-hidden="true">{fullscreen ? "⤢" : "⛶"}</span>
+          {fullscreen ? "Exit" : "Fullscreen"}
+        </button>
         <span className="stage-hint" aria-hidden="true">
           Drag to orbit · Scroll to zoom · Click a world
         </span>
