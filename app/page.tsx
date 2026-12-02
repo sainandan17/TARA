@@ -1619,7 +1619,7 @@ function BlackHolePreview() {
         aria-label={
           fullscreen
             ? "Exit the black hole fullscreen view"
-            : "Open the black hole illustration in fullscreen"
+            : "Open the black hole render in fullscreen"
         }
         onClick={toggle}
         onKeyDown={(event) => {
@@ -1669,10 +1669,10 @@ function BlackHolePreview() {
         </div>
 
         <p className="bh-note">
-          An animated illustration of a black hole: a thin accretion disk of
-          hot gas spiralling toward the event horizon, its far side lifted over
-          the shadow by the hole&apos;s own gravity. An illustration, not a
-          photograph.
+          A real-time render, not a photograph: light rays are traced through
+          curved spacetime around a black hole, so the far side of the hot
+          accretion disk is lensed up and over the shadow while the disk turns
+          faster at its inner edge.
         </p>
       </div>
     </div>

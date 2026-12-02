@@ -2336,10 +2336,8 @@ a:focus-visible {
   display: block;
   width: 100%;
   height: 100%;
-  overflow: hidden;
-  border-radius: inherit;
+  object-fit: contain;
   background: #000;
-  filter: saturate(1.05) contrast(1.03);
   opacity: 0;
   transition: opacity 1000ms ease;
   pointer-events: none;
@@ -2350,120 +2348,17 @@ a:focus-visible {
   opacity: 1;
 }
 
-.bh-photo {
-  object-fit: cover;
-  object-position: 50% 50%;
-  transform-origin: 50% 46%;
-  animation: bh-drift 34s ease-in-out infinite alternate;
-  will-change: transform;
-}
-
-.bh-sheen {
-  position: absolute;
-  z-index: 2;
-  inset: 0;
-  overflow: hidden;
-  mix-blend-mode: screen;
-  opacity: 0.2;
-  pointer-events: none;
-  -webkit-mask-image: radial-gradient(
-    ellipse 58% 23% at 50% 46%,
-    transparent 0 27%,
-    #000 38% 64%,
-    transparent 94%
-  );
-  mask-image: radial-gradient(
-    ellipse 58% 23% at 50% 46%,
-    transparent 0 27%,
-    #000 38% 64%,
-    transparent 94%
-  );
-}
-
-.bh-sheen-turn {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 190%;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: repeating-conic-gradient(
-    from 0deg,
-    rgba(255, 218, 168, 0) 0deg 4deg,
-    rgba(255, 232, 198, 0.5) 6deg,
-    rgba(255, 206, 148, 0) 10deg 15deg,
-    rgba(255, 190, 124, 0.32) 17deg,
-    rgba(255, 218, 168, 0) 21deg 29deg
-  );
-  transform: translate(-50%, -50%);
-  animation: bh-spin 52s linear infinite;
-  will-change: transform;
-}
-
-.bh-core-glow {
+.bh-canvas-wrap::after {
   position: absolute;
   z-index: 3;
   inset: 0;
   background: radial-gradient(
-    ellipse 24% 10% at 50% 45%,
-    rgba(255, 240, 214, 0.5),
-    rgba(255, 176, 96, 0.16) 48%,
-    transparent 72%
+    ellipse 74% 74% at 50% 48%,
+    transparent 54%,
+    rgba(0, 0, 0, 0.58) 100%
   );
-  mix-blend-mode: screen;
-  filter: blur(6px);
-  animation: bh-pulse 9s ease-in-out infinite;
+  content: "";
   pointer-events: none;
-}
-
-.bh-vignette {
-  position: absolute;
-  z-index: 4;
-  inset: 0;
-  background: radial-gradient(
-    ellipse 72% 72% at 50% 46%,
-    transparent 52%,
-    rgba(0, 0, 0, 0.62) 100%
-  );
-  pointer-events: none;
-}
-
-@keyframes bh-drift {
-  from {
-    transform: scale(1.035) translate3d(0, 0, 0);
-  }
-  to {
-    transform: scale(1.09) translate3d(-1.1%, -0.7%, 0);
-  }
-}
-
-@keyframes bh-spin {
-  from {
-    transform: translate(-50%, -50%) rotate(0deg);
-  }
-  to {
-    transform: translate(-50%, -50%) rotate(360deg);
-  }
-}
-
-@keyframes bh-pulse {
-  0%,
-  100% {
-    opacity: 0.42;
-    transform: scale(0.95);
-  }
-  50% {
-    opacity: 0.9;
-    transform: scale(1.05);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .bh-photo,
-  .bh-sheen-turn,
-  .bh-core-glow {
-    animation: none;
-  }
 }
 
 .bh-rendering {
@@ -5442,7 +5337,6 @@ h5 {
 .bh-stage:-webkit-full-screen .bh-canvas {
   width: 100%;
   height: 100%;
-  filter: blur(0px) saturate(1.08) contrast(1.02);
 }
 
 .bh-stage:fullscreen .bh-label,

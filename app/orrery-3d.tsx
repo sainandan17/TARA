@@ -238,9 +238,45 @@ export default function Orrery3D({
       const unitSphere = new THREE.SphereGeometry(1, 64, 48);
       const disposables: Array<{ dispose: () => void }> = [unitSphere];
 
+      /* A soft round sprite shared by every point cloud, so stars, dust and
+         asteroids read as glowing specks rather than hard squares. */
+      const pointTexture = (() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 64;
+        canvas.height = 64;
+        const context = canvas.getContext("2d");
+        if (context) {
+          const gradient = context.createRadialGradient(32, 32, 0, 32, 32, 32);
+          gradient.addColorStop(0, "rgba(255, 255, 255, 1)");
+          gradient.addColorStop(0.35, "rgba(255, 255, 255, 0.85)");
+          gradient.addColorStop(0.7, "rgba(255, 255, 255, 0.24)");
+          gradient.addColorStop(1, "rgba(255, 255, 255, 0)");
+          context.fillStyle = gradient;
+          context.fillRect(0, 0, 64, 64);
+        }
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        return texture;
+      })();
+      disposables.push(pointTexture);
+
       /* ---------------- star field ---------------- */
-      const makeStars = (count: number, size: number, opacity: number) => {
+      const starTint = () => {
+        const pick = Math.random();
+        if (pick < 0.18) return [0.62, 0.76, 1] as const;
+        if (pick < 0.72) return [0.95, 0.97, 1] as const;
+        if (pick < 0.9) return [1, 0.9, 0.78] as const;
+        return [1, 0.78, 0.64] as const;
+      };
+
+      const makeStars = (
+        count: number,
+        size: number,
+        opacity: number,
+        tinted = false,
+      ) => {
         const positions = new Float32Array(count * 3);
+        const colors = tinted ? new Float32Array(count * 3) : null;
         for (let i = 0; i < count; i += 1) {
           const radius = 150 + Math.random() * 220;
           const theta = Math.random() * Math.PI * 2;
@@ -248,26 +284,37 @@ export default function Orrery3D({
           positions[i * 3] = radius * Math.sin(phi) * Math.cos(theta);
           positions[i * 3 + 1] = radius * Math.cos(phi);
           positions[i * 3 + 2] = radius * Math.sin(phi) * Math.sin(theta);
+          if (colors) {
+            const [r, g, b] = starTint();
+            colors[i * 3] = r;
+            colors[i * 3 + 1] = g;
+            colors[i * 3 + 2] = b;
+          }
         }
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute(
           "position",
           new THREE.BufferAttribute(positions, 3),
         );
+        if (colors) {
+          geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+        }
         const material = new THREE.PointsMaterial({
-          color: 0xc7c7c7,
+          color: tinted ? 0xffffff : 0xd8e2f4,
+          map: pointTexture,
           size,
           sizeAttenuation: true,
           transparent: true,
           opacity,
           depthWrite: false,
+          vertexColors: Boolean(colors),
           blending: THREE.AdditiveBlending,
         });
         disposables.push(geometry, material);
         scene.add(new THREE.Points(geometry, material));
       };
-      makeStars(900, 0.5, 0.7);
-      makeStars(140, 1.1, 0.85);
+      makeStars(1400, 0.46, 0.62, true);
+      makeStars(180, 1.15, 0.9);
 
       /* ---------------- faint galactic band ---------------- */
       const galaxyTexture = loader.load("/textures/2k_stars_milky_way.jpg");
@@ -289,13 +336,16 @@ export default function Orrery3D({
       /* ---------------- light ----------------
          A warm key from the Sun, a cool hemisphere fill and a faint blue
          rim keep the night sides readable without flattening the spheres. */
-      scene.add(new THREE.AmbientLight(0x8fa6c8, 0.26));
-      scene.add(new THREE.HemisphereLight(0x9fc4ff, 0x05070c, 0.42));
-      const sunlight = new THREE.PointLight(0xfff2dc, 4.1, 0, 0);
+      scene.add(new THREE.AmbientLight(0x8fa6c8, 0.22));
+      scene.add(new THREE.HemisphereLight(0x9fc4ff, 0x05070c, 0.5));
+      const sunlight = new THREE.PointLight(0xfff2dc, 4.4, 0, 0);
       scene.add(sunlight);
-      const rimLight = new THREE.DirectionalLight(0x6f9fe8, 0.38);
+      const rimLight = new THREE.DirectionalLight(0x6f9fe8, 0.42);
       rimLight.position.set(-48, 62, -36);
       scene.add(rimLight);
+      const fillLight = new THREE.DirectionalLight(0x8fb6ff, 0.16);
+      fillLight.position.set(42, 30, 54);
+      scene.add(fillLight);
 
       /* ---------------- sun ---------------- */
       const sunTexture = loader.load("/textures/2k_sun.jpg");
@@ -310,37 +360,6 @@ export default function Orrery3D({
       sun.rotation.z = 0.12;
       scene.add(sun);
       disposables.push(sun.geometry, sun.material as import("three").Material);
-
-      /* limb glow — a thin fresnel shell around the photosphere */
-      const limbMaterial = new THREE.ShaderMaterial({
-        uniforms: { uColor: { value: new THREE.Color(0xffa24a) } },
-        vertexShader: `
-          varying vec3 vNormal;
-          varying vec3 vView;
-          void main() {
-            vNormal = normalize(normalMatrix * normal);
-            vec4 mv = modelViewMatrix * vec4(position, 1.0);
-            vView = normalize(-mv.xyz);
-            gl_Position = projectionMatrix * mv;
-          }
-        `,
-        fragmentShader: `
-          uniform vec3 uColor;
-          varying vec3 vNormal;
-          varying vec3 vView;
-          void main() {
-            float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 2.2);
-            gl_FragColor = vec4(uColor, rim * 0.7);
-          }
-        `,
-        transparent: true,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      });
-      const limb = new THREE.Mesh(unitSphere, limbMaterial);
-      limb.scale.setScalar(SUN_RADIUS * 1.035);
-      scene.add(limb);
-      disposables.push(limbMaterial);
 
       /* corona — animated streamers on a camera-facing plane */
       const coronaMaterial = new THREE.ShaderMaterial({
@@ -404,7 +423,7 @@ export default function Orrery3D({
         blending: THREE.AdditiveBlending,
       });
       const corona = new THREE.Mesh(
-        new THREE.PlaneGeometry(SUN_RADIUS * 4.0, SUN_RADIUS * 4.0),
+        new THREE.PlaneGeometry(SUN_RADIUS * 4.6, SUN_RADIUS * 4.6),
         coronaMaterial,
       );
       corona.renderOrder = 2;
@@ -447,6 +466,7 @@ export default function Orrery3D({
         scene.add(sprite);
         disposables.push(material);
       };
+      makeGlow(SUN_RADIUS * 8.5, 0.15);
       makeGlow(SUN_RADIUS * 6.4, 0.38);
       makeGlow(SUN_RADIUS * 3.4, 0.6);
 
@@ -496,7 +516,7 @@ export default function Orrery3D({
         const e = planet.eccentricity ?? 0;
         const tilt = orbitTilt(planet);
         const points: import("three").Vector3[] = [];
-        const segments = 256;
+        const segments = 320;
         for (let i = 0; i < segments; i += 1) {
           const angle = (i / segments) * Math.PI * 2;
           const rr = orbitShape(radius, e, angle);
@@ -594,64 +614,77 @@ export default function Orrery3D({
       /* ---------------- asteroid belt ----------------
          A dusting of rock between Mars and Jupiter, scattered above and
          below the ecliptic so the belt has real volume. */
-      const beltCount = 2200;
-      const beltPositions = new Float32Array(beltCount * 3);
-      for (let i = 0; i < beltCount; i += 1) {
-        const au = 2.1 + Math.random() * 1.25;
-        const radius = orbitRadius(au) + (Math.random() - 0.5) * 1.5;
-        const angle = Math.random() * Math.PI * 2;
-        beltPositions[i * 3] = Math.cos(angle) * radius;
-        beltPositions[i * 3 + 1] = (Math.random() - 0.5) * 1.15;
-        beltPositions[i * 3 + 2] = Math.sin(angle) * radius;
-      }
-      const beltGeometry = new THREE.BufferGeometry();
-      beltGeometry.setAttribute(
-        "position",
-        new THREE.BufferAttribute(beltPositions, 3),
-      );
-      const beltMaterial = new THREE.PointsMaterial({
-        color: 0xb9a88e,
-        size: 0.34,
-        sizeAttenuation: true,
-        transparent: true,
-        opacity: 0.58,
-        depthWrite: false,
-      });
       const beltGroup = new THREE.Group();
-      beltGroup.add(new THREE.Points(beltGeometry, beltMaterial));
+      const beltLayers = [
+        { count: 1500, size: 0.24, opacity: 0.38, color: 0xb9a88e, spread: 1.0 },
+        { count: 900, size: 0.38, opacity: 0.52, color: 0xcbb89a, spread: 1.2 },
+        { count: 260, size: 0.62, opacity: 0.68, color: 0xdcc9ad, spread: 1.45 },
+      ];
+      for (const layer of beltLayers) {
+        const positions = new Float32Array(layer.count * 3);
+        for (let i = 0; i < layer.count; i += 1) {
+          const au = 2.1 + Math.random() * 1.25;
+          const radius = orbitRadius(au) + (Math.random() - 0.5) * layer.spread;
+          const angle = Math.random() * Math.PI * 2;
+          positions[i * 3] = Math.cos(angle) * radius;
+          positions[i * 3 + 1] = (Math.random() - 0.5) * 1.15;
+          positions[i * 3 + 2] = Math.sin(angle) * radius;
+        }
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute(
+          "position",
+          new THREE.BufferAttribute(positions, 3),
+        );
+        const material = new THREE.PointsMaterial({
+          color: layer.color,
+          map: pointTexture,
+          size: layer.size,
+          sizeAttenuation: true,
+          transparent: true,
+          opacity: layer.opacity,
+          depthWrite: false,
+        });
+        beltGroup.add(new THREE.Points(geometry, material));
+        disposables.push(geometry, material);
+      }
       scene.add(beltGroup);
-      disposables.push(beltGeometry, beltMaterial);
 
       /* ---------------- Kuiper belt ----------------
          A colder, bluer ring just beyond Neptune. */
-      const kuiperCount = 2600;
-      const kuiperPositions = new Float32Array(kuiperCount * 3);
-      for (let i = 0; i < kuiperCount; i += 1) {
-        const au = 30.2 + Math.random() * 12;
-        const radius = orbitRadius(au) + (Math.random() - 0.5) * 2.6;
-        const angle = Math.random() * Math.PI * 2;
-        kuiperPositions[i * 3] = Math.cos(angle) * radius;
-        kuiperPositions[i * 3 + 1] = (Math.random() - 0.5) * 2.2;
-        kuiperPositions[i * 3 + 2] = Math.sin(angle) * radius;
-      }
-      const kuiperGeometry = new THREE.BufferGeometry();
-      kuiperGeometry.setAttribute(
-        "position",
-        new THREE.BufferAttribute(kuiperPositions, 3),
-      );
-      const kuiperMaterial = new THREE.PointsMaterial({
-        color: 0x8fb6e0,
-        size: 0.3,
-        sizeAttenuation: true,
-        transparent: true,
-        opacity: 0.4,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      });
       const kuiperGroup = new THREE.Group();
-      kuiperGroup.add(new THREE.Points(kuiperGeometry, kuiperMaterial));
+      const kuiperLayers = [
+        { count: 2200, size: 0.26, opacity: 0.34, color: 0x8fb6e0 },
+        { count: 500, size: 0.42, opacity: 0.46, color: 0xa8c8ea },
+      ];
+      for (const layer of kuiperLayers) {
+        const positions = new Float32Array(layer.count * 3);
+        for (let i = 0; i < layer.count; i += 1) {
+          const au = 30.2 + Math.random() * 12;
+          const radius = orbitRadius(au) + (Math.random() - 0.5) * 2.6;
+          const angle = Math.random() * Math.PI * 2;
+          positions[i * 3] = Math.cos(angle) * radius;
+          positions[i * 3 + 1] = (Math.random() - 0.5) * 2.2;
+          positions[i * 3 + 2] = Math.sin(angle) * radius;
+        }
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute(
+          "position",
+          new THREE.BufferAttribute(positions, 3),
+        );
+        const material = new THREE.PointsMaterial({
+          color: layer.color,
+          map: pointTexture,
+          size: layer.size,
+          sizeAttenuation: true,
+          transparent: true,
+          opacity: layer.opacity,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        kuiperGroup.add(new THREE.Points(geometry, material));
+        disposables.push(geometry, material);
+      }
       scene.add(kuiperGroup);
-      disposables.push(kuiperGeometry, kuiperMaterial);
 
       /* ---------------- Earth's live orbit arc ----------------
          The mint arc traces how far Earth has travelled since perihelion.
@@ -695,6 +728,8 @@ export default function Orrery3D({
         outer: number,
         tint: number,
         strength: number,
+        planetRadius: number,
+        shadowStrength: number,
       ) =>
         new THREE.ShaderMaterial({
           uniforms: {
@@ -702,12 +737,19 @@ export default function Orrery3D({
             uOuter: { value: outer },
             uTint: { value: new THREE.Color(tint) },
             uStrength: { value: strength },
+            uPlanetRadius: { value: planetRadius },
+            uShadow: { value: shadowStrength },
           },
           vertexShader: `
             varying float vRadius;
+            varying vec3 vWorld;
+            varying vec3 vCenter;
             void main() {
               vRadius = length(position.xy);
-              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+              vec4 world = modelMatrix * vec4(position, 1.0);
+              vWorld = world.xyz;
+              vCenter = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+              gl_Position = projectionMatrix * viewMatrix * world;
             }
           `,
           fragmentShader: `
@@ -715,7 +757,11 @@ export default function Orrery3D({
             uniform float uOuter;
             uniform vec3 uTint;
             uniform float uStrength;
+            uniform float uPlanetRadius;
+            uniform float uShadow;
             varying float vRadius;
+            varying vec3 vWorld;
+            varying vec3 vCenter;
 
             void main() {
               float t = clamp((vRadius - uInner) / (uOuter - uInner), 0.0, 1.0);
@@ -725,7 +771,22 @@ export default function Orrery3D({
               float encke = smoothstep(0.0, 0.008, abs(t - 0.88));
               float edge = smoothstep(0.0, 0.05, t) * smoothstep(1.0, 0.93, t);
               float alpha = bands * fine * cassini * encke * edge * uStrength;
+
+              /* The planet's shadow falls across the rings: a point behind
+                 the planet (relative to the Sun) inside the planet's radius
+                 is eclipsed. This is cheap and updates as Saturn orbits. */
+              vec3 rel = vWorld - vCenter;
+              vec3 toSun = normalize(-vCenter);
+              float along = dot(rel, toSun);
+              float perp = length(rel - toSun * along);
+              float shadow = 1.0;
+              if (along < 0.0) {
+                shadow = smoothstep(uPlanetRadius * 0.72, uPlanetRadius * 1.5, perp);
+                shadow = mix(1.0, shadow, uShadow);
+              }
+
               vec3 color = mix(uTint * 0.72, uTint * 1.12, t);
+              color *= mix(0.32, 1.0, shadow);
               gl_FragColor = vec4(color, alpha);
             }
           `,
@@ -766,6 +827,104 @@ export default function Orrery3D({
         });
       };
 
+      /* Per-world surface and atmosphere tuning. Rocky worlds get a little
+         relief from their own colour map; the giants stay smooth and get a
+         wider, softer atmospheric limb. */
+      const SURFACE: Record<
+        string,
+        {
+          roughness: number;
+          bump: number;
+          rimPower: number;
+          rimStrength: number;
+          atmoPower: number;
+          atmoStrength: number;
+          atmoScale: number;
+        }
+      > = {
+        mercury: {
+          roughness: 0.96,
+          bump: 0.03,
+          rimPower: 3.6,
+          rimStrength: 0.28,
+          atmoPower: 2.2,
+          atmoStrength: 0.12,
+          atmoScale: 1.035,
+        },
+        venus: {
+          roughness: 0.92,
+          bump: 0.018,
+          rimPower: 3,
+          rimStrength: 0.34,
+          atmoPower: 2.1,
+          atmoStrength: 0.34,
+          atmoScale: 1.065,
+        },
+        earth: {
+          roughness: 0.86,
+          bump: 0.01,
+          rimPower: 3.2,
+          rimStrength: 0.4,
+          atmoPower: 2,
+          atmoStrength: 0.82,
+          atmoScale: 1.09,
+        },
+        mars: {
+          roughness: 0.95,
+          bump: 0.032,
+          rimPower: 3.4,
+          rimStrength: 0.3,
+          atmoPower: 2.1,
+          atmoStrength: 0.24,
+          atmoScale: 1.05,
+        },
+        jupiter: {
+          roughness: 0.84,
+          bump: 0,
+          rimPower: 2.6,
+          rimStrength: 0.32,
+          atmoPower: 2,
+          atmoStrength: 0.3,
+          atmoScale: 1.055,
+        },
+        saturn: {
+          roughness: 0.86,
+          bump: 0,
+          rimPower: 2.6,
+          rimStrength: 0.3,
+          atmoPower: 2,
+          atmoStrength: 0.28,
+          atmoScale: 1.055,
+        },
+        uranus: {
+          roughness: 0.78,
+          bump: 0,
+          rimPower: 2.4,
+          rimStrength: 0.34,
+          atmoPower: 2,
+          atmoStrength: 0.36,
+          atmoScale: 1.075,
+        },
+        neptune: {
+          roughness: 0.78,
+          bump: 0,
+          rimPower: 2.4,
+          rimStrength: 0.36,
+          atmoPower: 2,
+          atmoStrength: 0.4,
+          atmoScale: 1.075,
+        },
+      };
+      const DEFAULT_SURFACE = {
+        roughness: 0.92,
+        bump: 0,
+        rimPower: 3.2,
+        rimStrength: 0.34,
+        atmoPower: 2.1,
+        atmoStrength: 0.28,
+        atmoScale: 1.06,
+      };
+
       planets.forEach((planet) => {
         const radius = BODY_RADIUS[planet.slug] ?? 2;
         const eccentricity = planet.eccentricity ?? 0;
@@ -776,6 +935,7 @@ export default function Orrery3D({
             ? `rgb(${accentParts[0]}, ${accentParts[1]}, ${accentParts[2]})`
             : 0x88aaff,
         );
+        const surface = SURFACE[planet.slug] ?? DEFAULT_SURFACE;
 
         const pivot = new THREE.Group();
         const tilt = new THREE.Group();
@@ -790,8 +950,11 @@ export default function Orrery3D({
 
         const material = new THREE.MeshStandardMaterial({
           map: texture,
-          roughness: 0.94,
+          roughness: surface.roughness,
           metalness: 0,
+          ...(surface.bump > 0
+            ? { bumpMap: texture, bumpScale: surface.bump }
+            : {}),
         });
         const mesh = new THREE.Mesh(unitSphere, material);
         mesh.scale.setScalar(radius);
@@ -802,7 +965,11 @@ export default function Orrery3D({
         /* A thin fresnel rim and a soft halo read as atmosphere and give
            every sphere a rounded silhouette against the black. */
         const rimMaterial = new THREE.ShaderMaterial({
-          uniforms: { uColor: { value: accentColor } },
+          uniforms: {
+            uColor: { value: accentColor },
+            uPower: { value: surface.rimPower },
+            uStrength: { value: surface.rimStrength },
+          },
           vertexShader: `
             varying vec3 vNormal;
             varying vec3 vView;
@@ -815,11 +982,13 @@ export default function Orrery3D({
           `,
           fragmentShader: `
             uniform vec3 uColor;
+            uniform float uPower;
+            uniform float uStrength;
             varying vec3 vNormal;
             varying vec3 vView;
             void main() {
-              float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 3.2);
-              gl_FragColor = vec4(uColor, rim * 0.38);
+              float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), uPower);
+              gl_FragColor = vec4(uColor, rim * uStrength);
             }
           `,
           transparent: true,
@@ -830,6 +999,44 @@ export default function Orrery3D({
         rimShell.scale.setScalar(radius * 1.045);
         tilt.add(rimShell);
         disposables.push(rimMaterial);
+
+        /* A wider, softer shell sits just outside the surface. It is what
+           makes a world read as having air rather than a painted edge. */
+        const atmosphereMaterial = new THREE.ShaderMaterial({
+          uniforms: {
+            uColor: { value: accentColor },
+            uPower: { value: surface.atmoPower },
+            uStrength: { value: surface.atmoStrength },
+          },
+          vertexShader: `
+            varying vec3 vNormal;
+            varying vec3 vView;
+            void main() {
+              vNormal = normalize(normalMatrix * normal);
+              vec4 mv = modelViewMatrix * vec4(position, 1.0);
+              vView = normalize(-mv.xyz);
+              gl_Position = projectionMatrix * mv;
+            }
+          `,
+          fragmentShader: `
+            uniform vec3 uColor;
+            uniform float uPower;
+            uniform float uStrength;
+            varying vec3 vNormal;
+            varying vec3 vView;
+            void main() {
+              float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), uPower);
+              gl_FragColor = vec4(uColor, rim * uStrength);
+            }
+          `,
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        const atmosphere = new THREE.Mesh(unitSphere, atmosphereMaterial);
+        atmosphere.scale.setScalar(radius * surface.atmoScale);
+        tilt.add(atmosphere);
+        disposables.push(atmosphereMaterial);
 
         const halo = new THREE.Sprite(
           new THREE.SpriteMaterial({
@@ -863,43 +1070,13 @@ export default function Orrery3D({
           clouds.scale.setScalar(radius * 1.015);
           tilt.add(clouds);
           disposables.push(cloudMaterial);
-
-          const atmosphereMaterial = new THREE.ShaderMaterial({
-            uniforms: { uColor: { value: new THREE.Color(0x69a8ff) } },
-            vertexShader: `
-              varying vec3 vNormal;
-              varying vec3 vView;
-              void main() {
-                vNormal = normalize(normalMatrix * normal);
-                vec4 mv = modelViewMatrix * vec4(position, 1.0);
-                vView = normalize(-mv.xyz);
-                gl_Position = projectionMatrix * mv;
-              }
-            `,
-            fragmentShader: `
-              uniform vec3 uColor;
-              varying vec3 vNormal;
-              varying vec3 vView;
-              void main() {
-                float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 3.0);
-                gl_FragColor = vec4(uColor, rim * 0.85);
-              }
-            `,
-            transparent: true,
-            depthWrite: false,
-            blending: THREE.AdditiveBlending,
-          });
-          const atmosphere = new THREE.Mesh(unitSphere, atmosphereMaterial);
-          atmosphere.scale.setScalar(radius * 1.09);
-          tilt.add(atmosphere);
-          disposables.push(atmosphereMaterial);
         }
 
         if (planet.ring === "saturn") {
           const inner = radius * 1.32;
           const outer = radius * 2.34;
           const ringGeometry = new THREE.RingGeometry(inner, outer, 160, 1);
-          const ringMat = ringMaterial(inner, outer, 0xe8d3a6, 0.72);
+          const ringMat = ringMaterial(inner, outer, 0xe8d3a6, 0.72, radius, 1);
           const ring = new THREE.Mesh(ringGeometry, ringMat);
           ring.rotation.x = -Math.PI / 2;
           tilt.add(ring);
@@ -910,7 +1087,7 @@ export default function Orrery3D({
           const inner = radius * 1.55;
           const outer = radius * 1.95;
           const ringGeometry = new THREE.RingGeometry(inner, outer, 128, 1);
-          const ringMat = ringMaterial(inner, outer, 0x9fdde0, 0.3);
+          const ringMat = ringMaterial(inner, outer, 0x9fdde0, 0.3, radius, 0.35);
           const ring = new THREE.Mesh(ringGeometry, ringMat);
           ring.rotation.x = -Math.PI / 2;
           tilt.add(ring);
@@ -1183,8 +1360,12 @@ export default function Orrery3D({
 
         if (modeRef.current === "live") {
           simDays = (Date.now() - J2000_MS) / DAY_MS;
-        } else if (modeRef.current === "play" && !reduced) {
-          simDays += dt * (EARTH_YEAR_DAYS / 40) * speedRef.current;
+        } else if (modeRef.current === "play") {
+          simDays +=
+            dt *
+            (EARTH_YEAR_DAYS / 40) *
+            speedRef.current *
+            (reduced ? 0.4 : 1);
         }
 
         /* gentle idle drift so the depth reads even before you touch it,
@@ -1268,6 +1449,9 @@ export default function Orrery3D({
         frame = window.requestAnimationFrame(update);
       };
 
+      /* Compile every shader before the first visible frame so the opening
+         seconds do not stutter as materials are built lazily. */
+      renderer.compile(scene, camera);
       setReady(true);
       frame = window.requestAnimationFrame(update);
 
