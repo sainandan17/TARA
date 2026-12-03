@@ -49,14 +49,14 @@ const ORBIT_OUTER = 61;
 /* Display radii. Real proportions are compressed so Mercury stays visible
    while Jupiter still reads as the giant of the family. */
 const BODY_RADIUS: Record<string, number> = {
-  mercury: 1.2,
-  venus: 1.8,
-  earth: 1.95,
-  mars: 1.45,
-  jupiter: 4.3,
-  saturn: 3.7,
-  uranus: 2.6,
-  neptune: 2.5,
+  mercury: 1.4,
+  venus: 2.1,
+  earth: 2.25,
+  mars: 1.65,
+  jupiter: 5.1,
+  saturn: 4.4,
+  uranus: 3,
+  neptune: 2.9,
 };
 
 /* Earth's orbit, used by the live readout. Perihelion 3 Jan 2026, 17:16 UTC. */
@@ -235,8 +235,173 @@ export default function Orrery3D({
 
       const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
       const loader = new THREE.TextureLoader();
-      const unitSphere = new THREE.SphereGeometry(1, 64, 48);
+      const unitSphere = new THREE.SphereGeometry(1, 80, 56);
       const disposables: Array<{ dispose: () => void }> = [unitSphere];
+
+      /* Build a tangent-space normal map from the surface colour map. The
+         colour maps already carry craters, ridges and cloud bands, so a
+         Sobel filter over their luminance gives each world real relief
+         without shipping a second texture per planet. */
+      const makeNormalMap = (
+        source: import("three").Texture,
+        strength: number,
+      ) => {
+        const image = source.image as CanvasImageSource | undefined;
+        if (!image) return null;
+        const width = 512;
+        const height = 256;
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext("2d");
+        if (!context) return null;
+        try {
+          context.drawImage(image, 0, 0, width, height);
+        } catch {
+          return null;
+        }
+        const pixels = context.getImageData(0, 0, width, height);
+        const data = pixels.data;
+        const heightMap = new Float32Array(width * height);
+        for (let i = 0; i < heightMap.length; i += 1) {
+          const p = i * 4;
+          heightMap[i] =
+            (data[p] * 0.2126 + data[p + 1] * 0.7152 + data[p + 2] * 0.0722) /
+            255;
+        }
+        const out = context.createImageData(width, height);
+        const outData = out.data;
+        for (let y = 0; y < height; y += 1) {
+          const row = y * width;
+          const rowUp = ((y - 1 + height) % height) * width;
+          const rowDown = ((y + 1) % height) * width;
+          for (let x = 0; x < width; x += 1) {
+            const left = (x - 1 + width) % width;
+            const right = (x + 1) % width;
+            const dx =
+              (heightMap[row + right] - heightMap[row + left]) * strength;
+            const dy =
+              (heightMap[rowDown + x] - heightMap[rowUp + x]) * strength;
+            const nx = -dx;
+            const ny = -dy;
+            const nz = 1;
+            const length = Math.hypot(nx, ny, nz) || 1;
+            const p = (row + x) * 4;
+            outData[p] = ((nx / length) * 0.5 + 0.5) * 255;
+            outData[p + 1] = ((ny / length) * 0.5 + 0.5) * 255;
+            outData[p + 2] = ((nz / length) * 0.5 + 0.5) * 255;
+            outData[p + 3] = 255;
+          }
+        }
+        context.putImageData(out, 0, 0);
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.colorSpace = THREE.NoColorSpace;
+        texture.wrapS = THREE.RepeatWrapping;
+        texture.wrapT = THREE.ClampToEdgeWrapping;
+        texture.anisotropy = maxAnisotropy;
+        return texture;
+      };
+
+      /* Earth's oceans should catch the light while the continents stay
+         matte. The blue channel of the day map is a good enough mask to
+         paint a roughness map at load time. */
+      const makeEarthRoughnessMap = (source: import("three").Texture) => {
+        const image = source.image as CanvasImageSource | undefined;
+        if (!image) return null;
+        const width = 512;
+        const height = 256;
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext("2d");
+        if (!context) return null;
+        try {
+          context.drawImage(image, 0, 0, width, height);
+        } catch {
+          return null;
+        }
+        const pixels = context.getImageData(0, 0, width, height);
+        const data = pixels.data;
+        const out = context.createImageData(width, height);
+        const outData = out.data;
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i] / 255;
+          const g = data[i + 1] / 255;
+          const b = data[i + 2] / 255;
+          const ocean = Math.max(0, b - Math.max(r, g) * 0.82);
+          const rough = Math.max(0.34, Math.min(0.96, 0.96 - ocean * 1.45));
+          const value = Math.round(rough * 255);
+          outData[i] = value;
+          outData[i + 1] = value;
+          outData[i + 2] = value;
+          outData[i + 3] = 255;
+        }
+        context.putImageData(out, 0, 0);
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.colorSpace = THREE.NoColorSpace;
+        texture.wrapS = THREE.RepeatWrapping;
+        texture.wrapT = THREE.ClampToEdgeWrapping;
+        texture.anisotropy = maxAnisotropy;
+        return texture;
+      };
+
+      /* A small, hand-painted environment gives the PBR surfaces a warm
+         sun-side reflection and a cool space-side rim. PMREM turns it into
+         a roughness-aware map so oceans and gas bands catch the light. */
+      const environment = (() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 1024;
+        canvas.height = 512;
+        const context = canvas.getContext("2d");
+        if (!context) return null;
+        const sky = context.createLinearGradient(0, 0, 0, 512);
+        sky.addColorStop(0, "#0a1120");
+        sky.addColorStop(0.38, "#03060c");
+        sky.addColorStop(0.62, "#010204");
+        sky.addColorStop(1, "#000000");
+        context.fillStyle = sky;
+        context.fillRect(0, 0, 1024, 512);
+
+        const sun = context.createRadialGradient(276, 246, 0, 276, 246, 214);
+        sun.addColorStop(0, "rgba(255, 248, 228, 1)");
+        sun.addColorStop(0.08, "rgba(255, 220, 160, 0.9)");
+        sun.addColorStop(0.28, "rgba(255, 150, 70, 0.24)");
+        sun.addColorStop(1, "rgba(255, 120, 40, 0)");
+        context.fillStyle = sun;
+        context.fillRect(0, 0, 1024, 512);
+
+        const cool = context.createRadialGradient(826, 170, 0, 826, 170, 270);
+        cool.addColorStop(0, "rgba(96, 136, 255, 0.26)");
+        cool.addColorStop(1, "rgba(20, 40, 120, 0)");
+        context.fillStyle = cool;
+        context.fillRect(0, 0, 1024, 512);
+
+        for (let i = 0; i < 260; i += 1) {
+          const x = Math.random() * 1024;
+          const y = Math.random() * 512;
+          const r = Math.random() * 1.2 + 0.2;
+          context.fillStyle = `rgba(220, 232, 255, ${0.2 + Math.random() * 0.6})`;
+          context.beginPath();
+          context.arc(x, y, r, 0, Math.PI * 2);
+          context.fill();
+        }
+
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.mapping = THREE.EquirectangularReflectionMapping;
+        texture.colorSpace = THREE.SRGBColorSpace;
+        return texture;
+      })();
+
+      if (environment) {
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        pmrem.compileEquirectangularShader();
+        const target = pmrem.fromEquirectangular(environment);
+        scene.environment = target.texture;
+        scene.environmentIntensity = 0.58;
+        environment.dispose();
+        pmrem.dispose();
+        disposables.push(target);
+      }
 
       /* A soft round sprite shared by every point cloud, so stars, dust and
          asteroids read as glowing specks rather than hard squares. */
@@ -336,16 +501,19 @@ export default function Orrery3D({
       /* ---------------- light ----------------
          A warm key from the Sun, a cool hemisphere fill and a faint blue
          rim keep the night sides readable without flattening the spheres. */
-      scene.add(new THREE.AmbientLight(0x8fa6c8, 0.22));
-      scene.add(new THREE.HemisphereLight(0x9fc4ff, 0x05070c, 0.5));
-      const sunlight = new THREE.PointLight(0xfff2dc, 4.4, 0, 0);
+      scene.add(new THREE.AmbientLight(0x7f96b8, 0.14));
+      scene.add(new THREE.HemisphereLight(0x86b6ff, 0x020307, 0.34));
+      const sunlight = new THREE.PointLight(0xfff2dc, 5.1, 0, 0);
       scene.add(sunlight);
-      const rimLight = new THREE.DirectionalLight(0x6f9fe8, 0.42);
+      const rimLight = new THREE.DirectionalLight(0x6f9fe8, 0.62);
       rimLight.position.set(-48, 62, -36);
       scene.add(rimLight);
-      const fillLight = new THREE.DirectionalLight(0x8fb6ff, 0.16);
+      const fillLight = new THREE.DirectionalLight(0x8fb6ff, 0.1);
       fillLight.position.set(42, 30, 54);
       scene.add(fillLight);
+      const bounceLight = new THREE.DirectionalLight(0xffb070, 0.12);
+      bounceLight.position.set(20, -40, 30);
+      scene.add(bounceLight);
 
       /* ---------------- sun ---------------- */
       const sunTexture = loader.load("/textures/2k_sun.jpg");
@@ -354,8 +522,12 @@ export default function Orrery3D({
       disposables.push(sunTexture);
 
       const sun = new THREE.Mesh(
-        new THREE.SphereGeometry(SUN_RADIUS, 72, 54),
-        new THREE.MeshBasicMaterial({ map: sunTexture, toneMapped: false }),
+        new THREE.SphereGeometry(SUN_RADIUS, 96, 72),
+        new THREE.MeshBasicMaterial({
+          map: sunTexture,
+          color: 0xb08a60,
+          toneMapped: true,
+        }),
       );
       sun.rotation.z = 0.12;
       scene.add(sun);
@@ -834,7 +1006,8 @@ export default function Orrery3D({
         string,
         {
           roughness: number;
-          bump: number;
+          normal: number;
+          normalScale: number;
           rimPower: number;
           rimStrength: number;
           atmoPower: number;
@@ -843,85 +1016,94 @@ export default function Orrery3D({
         }
       > = {
         mercury: {
-          roughness: 0.96,
-          bump: 0.03,
+          roughness: 0.9,
+          normal: 1.15,
+          normalScale: 0.85,
           rimPower: 3.6,
-          rimStrength: 0.28,
+          rimStrength: 0.32,
           atmoPower: 2.2,
-          atmoStrength: 0.12,
+          atmoStrength: 0.1,
           atmoScale: 1.035,
         },
         venus: {
-          roughness: 0.92,
-          bump: 0.018,
+          roughness: 0.86,
+          normal: 0.32,
+          normalScale: 0.55,
           rimPower: 3,
-          rimStrength: 0.34,
+          rimStrength: 0.4,
           atmoPower: 2.1,
-          atmoStrength: 0.34,
-          atmoScale: 1.065,
+          atmoStrength: 0.4,
+          atmoScale: 1.07,
         },
         earth: {
-          roughness: 0.86,
-          bump: 0.01,
+          roughness: 0.72,
+          normal: 0.52,
+          normalScale: 0.65,
           rimPower: 3.2,
-          rimStrength: 0.4,
+          rimStrength: 0.46,
           atmoPower: 2,
-          atmoStrength: 0.82,
-          atmoScale: 1.09,
+          atmoStrength: 0.9,
+          atmoScale: 1.095,
         },
         mars: {
-          roughness: 0.95,
-          bump: 0.032,
+          roughness: 0.92,
+          normal: 1,
+          normalScale: 0.8,
           rimPower: 3.4,
-          rimStrength: 0.3,
+          rimStrength: 0.34,
           atmoPower: 2.1,
-          atmoStrength: 0.24,
+          atmoStrength: 0.26,
           atmoScale: 1.05,
         },
         jupiter: {
-          roughness: 0.84,
-          bump: 0,
-          rimPower: 2.6,
-          rimStrength: 0.32,
-          atmoPower: 2,
-          atmoStrength: 0.3,
-          atmoScale: 1.055,
-        },
-        saturn: {
-          roughness: 0.86,
-          bump: 0,
-          rimPower: 2.6,
-          rimStrength: 0.3,
-          atmoPower: 2,
-          atmoStrength: 0.28,
-          atmoScale: 1.055,
-        },
-        uranus: {
           roughness: 0.78,
-          bump: 0,
-          rimPower: 2.4,
-          rimStrength: 0.34,
-          atmoPower: 2,
-          atmoStrength: 0.36,
-          atmoScale: 1.075,
-        },
-        neptune: {
-          roughness: 0.78,
-          bump: 0,
-          rimPower: 2.4,
+          normal: 0.45,
+          normalScale: 0.65,
+          rimPower: 2.6,
           rimStrength: 0.36,
           atmoPower: 2,
+          atmoStrength: 0.34,
+          atmoScale: 1.06,
+        },
+        saturn: {
+          roughness: 0.8,
+          normal: 0.38,
+          normalScale: 0.6,
+          rimPower: 2.6,
+          rimStrength: 0.34,
+          atmoPower: 2,
+          atmoStrength: 0.32,
+          atmoScale: 1.06,
+        },
+        uranus: {
+          roughness: 0.7,
+          normal: 0.28,
+          normalScale: 0.5,
+          rimPower: 2.4,
+          rimStrength: 0.38,
+          atmoPower: 2,
           atmoStrength: 0.4,
-          atmoScale: 1.075,
+          atmoScale: 1.08,
+        },
+        neptune: {
+          roughness: 0.7,
+          normal: 0.3,
+          normalScale: 0.52,
+          rimPower: 2.4,
+          rimStrength: 0.4,
+          atmoPower: 2,
+          atmoStrength: 0.44,
+          atmoScale: 1.08,
         },
       };
       const DEFAULT_SURFACE = {
-        roughness: 0.92,
-        bump: 0,
+        roughness: 0.85,
+        normal: 0.4,
+        normalScale: 0.6,
         rimPower: 3.2,
-        rimStrength: 0.34,
+        rimStrength: 0.38,
         atmoPower: 2.1,
-        atmoStrength: 0.28,
+        atmoStrength: 0.3,
         atmoScale: 1.06,
       };
 
@@ -943,19 +1125,50 @@ export default function Orrery3D({
           (Number.parseFloat(planet.axialTilt.replace("°", "")) * Math.PI) / 180;
         pivot.add(tilt);
 
-        const texture = loader.load(planet.texture);
+        let material: import("three").MeshStandardMaterial | null = null;
+        let normalReady = false;
+        let roughnessReady = false;
+
+        const applySurfaceMaps = () => {
+          if (!material) return;
+          if (!normalReady && surface.normal > 0) {
+            const normalMap = makeNormalMap(texture, surface.normal);
+            if (normalMap) {
+              material.normalMap = normalMap;
+              material.normalScale.set(
+                surface.normalScale,
+                surface.normalScale,
+              );
+              material.needsUpdate = true;
+              normalReady = true;
+              disposables.push(normalMap);
+            }
+          }
+          if (!roughnessReady && planet.slug === "earth") {
+            const roughnessMap = makeEarthRoughnessMap(texture);
+            if (roughnessMap) {
+              material.roughnessMap = roughnessMap;
+              material.roughness = 1;
+              material.needsUpdate = true;
+              roughnessReady = true;
+              disposables.push(roughnessMap);
+            }
+          }
+        };
+
+        const texture = loader.load(planet.texture, applySurfaceMaps);
         texture.colorSpace = THREE.SRGBColorSpace;
         texture.anisotropy = maxAnisotropy;
         disposables.push(texture);
 
-        const material = new THREE.MeshStandardMaterial({
+        material = new THREE.MeshStandardMaterial({
           map: texture,
           roughness: surface.roughness,
-          metalness: 0,
-          ...(surface.bump > 0
-            ? { bumpMap: texture, bumpScale: surface.bump }
-            : {}),
+          metalness: 0.02,
+          envMapIntensity: 0.62,
+          dithering: true,
         });
+        if (texture.image) applySurfaceMaps();
         const mesh = new THREE.Mesh(unitSphere, material);
         mesh.scale.setScalar(radius);
         mesh.rotation.y = Math.random() * Math.PI;
@@ -971,24 +1184,28 @@ export default function Orrery3D({
             uStrength: { value: surface.rimStrength },
           },
           vertexShader: `
-            varying vec3 vNormal;
-            varying vec3 vView;
+            varying vec3 vWorldNormal;
+            varying vec3 vWorldPos;
             void main() {
-              vNormal = normalize(normalMatrix * normal);
-              vec4 mv = modelViewMatrix * vec4(position, 1.0);
-              vView = normalize(-mv.xyz);
-              gl_Position = projectionMatrix * mv;
+              vWorldNormal = normalize(mat3(modelMatrix) * normal);
+              vec4 world = modelMatrix * vec4(position, 1.0);
+              vWorldPos = world.xyz;
+              gl_Position = projectionMatrix * viewMatrix * world;
             }
           `,
           fragmentShader: `
             uniform vec3 uColor;
             uniform float uPower;
             uniform float uStrength;
-            varying vec3 vNormal;
-            varying vec3 vView;
+            varying vec3 vWorldNormal;
+            varying vec3 vWorldPos;
             void main() {
-              float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), uPower);
-              gl_FragColor = vec4(uColor, rim * uStrength);
+              vec3 n = normalize(vWorldNormal);
+              vec3 viewDir = normalize(cameraPosition - vWorldPos);
+              vec3 sunDir = normalize(-vWorldPos);
+              float rim = pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), uPower);
+              float day = smoothstep(-0.35, 0.62, dot(n, sunDir));
+              gl_FragColor = vec4(uColor, rim * uStrength * (0.3 + 0.7 * day));
             }
           `,
           transparent: true,
@@ -1009,24 +1226,31 @@ export default function Orrery3D({
             uStrength: { value: surface.atmoStrength },
           },
           vertexShader: `
-            varying vec3 vNormal;
-            varying vec3 vView;
+            varying vec3 vWorldNormal;
+            varying vec3 vWorldPos;
             void main() {
-              vNormal = normalize(normalMatrix * normal);
-              vec4 mv = modelViewMatrix * vec4(position, 1.0);
-              vView = normalize(-mv.xyz);
-              gl_Position = projectionMatrix * mv;
+              vWorldNormal = normalize(mat3(modelMatrix) * normal);
+              vec4 world = modelMatrix * vec4(position, 1.0);
+              vWorldPos = world.xyz;
+              gl_Position = projectionMatrix * viewMatrix * world;
             }
           `,
           fragmentShader: `
             uniform vec3 uColor;
             uniform float uPower;
             uniform float uStrength;
-            varying vec3 vNormal;
-            varying vec3 vView;
+            varying vec3 vWorldNormal;
+            varying vec3 vWorldPos;
             void main() {
-              float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), uPower);
-              gl_FragColor = vec4(uColor, rim * uStrength);
+              vec3 n = normalize(vWorldNormal);
+              vec3 viewDir = normalize(cameraPosition - vWorldPos);
+              vec3 sunDir = normalize(-vWorldPos);
+              float rim = pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), uPower);
+              float day = smoothstep(-0.4, 0.7, dot(n, sunDir));
+              float forward = pow(max(dot(viewDir, -sunDir), 0.0), 6.0);
+              float alpha = rim * uStrength * (0.24 + 0.76 * day)
+                + forward * day * uStrength * 0.16;
+              gl_FragColor = vec4(uColor, alpha);
             }
           `,
           transparent: true,
@@ -1060,11 +1284,14 @@ export default function Orrery3D({
           disposables.push(cloudTexture);
           const cloudMaterial = new THREE.MeshStandardMaterial({
             map: cloudTexture,
+            alphaMap: cloudTexture,
             transparent: true,
-            opacity: 0.42,
+            opacity: 0.58,
             depthWrite: false,
-            blending: THREE.AdditiveBlending,
-            roughness: 1,
+            roughness: 0.9,
+            metalness: 0,
+            color: 0xf2f6ff,
+            envMapIntensity: 0.35,
           });
           clouds = new THREE.Mesh(unitSphere, cloudMaterial);
           clouds.scale.setScalar(radius * 1.015);
