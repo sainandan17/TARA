@@ -1946,7 +1946,8 @@ export default function Home() {
               <h2>Worlds in motion</h2>
               <p className="section-intro">
                 The Sun holds the centre. Eight planets circle it at their true
-                relative speeds. Choose any world to open its dossier.
+                relative speeds. Click any world — or anywhere in the map — to
+                open its dossier.
               </p>
             </div>
 

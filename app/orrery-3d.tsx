@@ -1519,7 +1519,11 @@ export default function Orrery3D({
         }
         pointerId = null;
         if (travelled < 7) {
-          const slug = hitAt(event.clientX, event.clientY);
+          /* A click on a world opens that world. A click anywhere else
+             still opens the highlighted world's preview, so the whole
+             orrery behaves like one large preview target. */
+          const slug =
+            hitAt(event.clientX, event.clientY) ?? selectedRef.current;
           if (slug) onPickRef.current(slug);
         }
       };
@@ -1798,7 +1802,7 @@ export default function Orrery3D({
         className={`orrery-stage${ready ? " is-ready" : ""}${failed ? " has-failed" : ""}`}
         ref={stageRef}
         role="group"
-        aria-label="Interactive three-dimensional model of the Solar System. Drag to orbit the camera, and choose a planet to open its dossier."
+        aria-label="Interactive three-dimensional model of the Solar System. Drag to orbit the camera. Click a planet to open its dossier, or click anywhere to open the highlighted world's preview."
       >
         <div className="orrery-canvas-mount" ref={mountRef} />
         <button
@@ -1816,7 +1820,7 @@ export default function Orrery3D({
           {fullscreen ? "Exit" : "Fullscreen"}
         </button>
         <span className="stage-hint" aria-hidden="true">
-          Drag to orbit · Scroll to zoom · Click a world
+          Drag to orbit · Scroll to zoom · Click anywhere to preview
         </span>
         {!ready && !failed && (
           <div className="orrery-loading" aria-hidden="true">
